@@ -1814,27 +1814,36 @@ export default function Leads() {
   // doesn't scroll), so we save its scrollTop to sessionStorage on every scroll
   // and restore once the leads have rendered on mount.
   const listScrollRef = useRef(null)
-  const SCROLL_KEY = 'leads:list:scrollTop'
+  const SCROLL_KEY   = 'leads:list:scrollTop'
+  const VISIBLE_KEY  = 'leads:list:visibleCount'
 
   // Windowed rendering — don't dump every LeadCard into the DOM at once.
-  // With 2000+ leads the synchronous render locked the main thread for 10s+
-  // and triggered Chrome's "page unresponsive" dialog. Instead we render in
-  // chunks of CHUNK and bump the ceiling whenever the user scrolls within
-  // one chunk-height of the bottom. Fully invisible to the agent — feels
-  // like infinite scroll, costs almost nothing to maintain.
   const CHUNK = 120
-  const [visibleCount, setVisibleCount] = useState(CHUNK)
-  // Reset the windowed render ceiling when the agent changes filters, so
-  // a new search starts from the top of the new result set instead of
-  // leaving them visually stuck past the end.
+
+  // Seed visibleCount from sessionStorage so when the agent comes back
+  // from LeadDetail, we render the same batch they had — otherwise only
+  // the first 120 are in the DOM and scrollTop gets clamped way above
+  // where they were.
+  const [visibleCount, setVisibleCount] = useState(() => {
+    try {
+      const saved = parseInt(sessionStorage.getItem(VISIBLE_KEY) || '', 10)
+      if (Number.isFinite(saved) && saved >= CHUNK) return saved
+    } catch {}
+    return CHUNK
+  })
+
+  // Reset the windowed render ceiling when the agent changes filters.
   useEffect(() => { setVisibleCount(CHUNK) }, [search, stageFilter])
+
+  // Persist visibleCount whenever it grows (scroll handler bumps it).
+  useEffect(() => {
+    try { sessionStorage.setItem(VISIBLE_KEY, String(visibleCount)) } catch {}
+  }, [visibleCount])
 
   const handleListScroll = () => {
     const el = listScrollRef.current
     if (!el) return
     try { sessionStorage.setItem(SCROLL_KEY, String(el.scrollTop)) } catch {}
-    // When within ~800px of the bottom and there are still more rows to show,
-    // bump the ceiling. rAF so the scroll handler stays snappy.
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 800
     if (nearBottom) {
       requestAnimationFrame(() => {
@@ -1843,21 +1852,46 @@ export default function Leads() {
     }
   }
 
+  // Restore scroll position. Keeps retrying for up to 2 seconds because:
+  //   (a) leads may still be fetching on mount → filtered is empty
+  //   (b) even after render, the DOM needs a tick to measure heights
+  //   (c) if the saved scrollTop is beyond scrollHeight, we need to wait
+  //       for enough rows to render before re-attempting
+  // Fires again whenever the filtered set grows to the point where the
+  // target scroll position becomes reachable.
+  const restoredRef = useRef(false)
   useEffect(() => {
-    if (view !== 'list') return
+    if (view !== 'list' || restoredRef.current) return
     let raw = 0
     try { raw = parseInt(sessionStorage.getItem(SCROLL_KEY) || '0', 10) || 0 } catch {}
-    if (!raw) return
-    // Wait one frame so the list has a chance to render its rows, otherwise the
-    // container doesn't have enough scroll height yet and scrollTop snaps to 0.
-    const r1 = requestAnimationFrame(() => {
-      const r2 = requestAnimationFrame(() => {
-        if (listScrollRef.current) listScrollRef.current.scrollTop = raw
-      })
-      return () => cancelAnimationFrame(r2)
-    })
-    return () => cancelAnimationFrame(r1)
-  }, [view])
+    if (!raw) { restoredRef.current = true; return }
+
+    let tries = 0
+    const MAX_TRIES = 30  // ~2s at 60fps
+    const tick = () => {
+      const el = listScrollRef.current
+      if (!el) {
+        if (tries++ < MAX_TRIES) requestAnimationFrame(tick)
+        return
+      }
+      const maxScroll = el.scrollHeight - el.clientHeight
+      if (maxScroll >= raw) {
+        // Enough content is rendered — jump to the saved spot and we're done.
+        el.scrollTop = raw
+        restoredRef.current = true
+        return
+      }
+      // Not enough rows yet — scroll to current bottom to trigger the
+      // "near bottom" auto-load, then try again next frame.
+      el.scrollTop = maxScroll
+      if (tries++ < MAX_TRIES) requestAnimationFrame(tick)
+      else restoredRef.current = true  // give up gracefully
+    }
+    const id = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(id)
+    // Re-run when filtered length changes — that's when new data arrives
+    // after a slow fetch and we might finally have enough rows to hit `raw`.
+  }, [view, filtered.length])
 
   // Delete-all double-confirm modal state
   const [showDeleteAll, setShowDeleteAll] = useState(false)
