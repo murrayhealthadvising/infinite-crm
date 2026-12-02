@@ -143,6 +143,15 @@ function CalendlyCopyPanel({ lead, onClose }) {
       // it doesn't shift when Calendly locks body scroll.
       style={{ position: 'fixed', top: 24, right: 24, zIndex: 10001, width: 260 }}
       className="rounded-xl border border-[#1A2130] shadow-2xl overflow-hidden"
+      // stopPropagation on EVERY pointer event: Calendly's popup listens for
+      // clicks on its backdrop and closes if it sees any pointer activity
+      // outside the iframe. Without these, tapping Copy in this panel
+      // dismisses the Calendly modal. Covers mousedown (which triggers the
+      // close), click, pointerdown, and touchstart (mobile).
+      onMouseDown={e => e.stopPropagation()}
+      onClick={e => e.stopPropagation()}
+      onPointerDown={e => e.stopPropagation()}
+      onTouchStart={e => e.stopPropagation()}
     >
       <div style={{ background: '#0E1318' }}>
         <div className="flex items-center justify-between px-3 py-2 border-b border-[#1A2130]" style={{ background: '#111820' }}>
@@ -238,33 +247,53 @@ export default function CalendlyButton({ lead }) {
   const hasLinks = all.length > 0
   const onlyOne = all.length === 1
 
+  // Detect mobile (iOS Safari/Chrome + Android). On mobile we SKIP the
+  // Calendly popup widget entirely — their iframe modal doesn't size right
+  // in mobile Safari (buttons get cut off, keyboard pushes layout wrong)
+  // and the agent has to pinch-zoom to interact. New-tab in the system
+  // browser works perfectly.
+  const isMobile = () => {
+    if (typeof navigator === 'undefined') return false
+    const ua = navigator.userAgent || ''
+    // Narrow viewport is a strong signal even on tablets we treat as mobile.
+    const narrow = typeof window !== 'undefined' && window.innerWidth <= 1024
+    return narrow || /iPhone|iPad|iPod|Android|Mobile/i.test(ua)
+  }
+
   const openLink = async (url) => {
     if (!url) return
     setOpen(false)
     const name = [lead?.first_name, lead?.last_name].filter(Boolean).join(' ').trim() || lead?.name || ''
     const email = lead?.email || ''
+
+    // Mobile path — straight to a new tab in the system browser.
+    // window.open from a direct user-gesture click handler is allowed by
+    // iOS Safari and gets passed to the user's default browser if the CRM
+    // was opened from a different one.
+    if (isMobile()) {
+      const fallback = withPrefill(url, lead)
+      if (fallback) window.open(fallback, '_blank', 'noopener,noreferrer')
+      return
+    }
+
+    // Desktop path — use Calendly's popup widget so booking stays in-app
+    // and the side copy panel can float next to it.
     try {
       const Calendly = await loadCalendlyWidget()
       if (Calendly && typeof Calendly.initPopupWidget === 'function') {
-        // Bake the lead's timezone into the URL so Calendly's calendar opens
-        // in Central for a TX lead even when the agent's browser is Eastern.
-        // The `timezone=` URL param is passed through the popup verbatim.
         const urlWithTz = withLeadTimezone(url, lead)
-        // In-app modal overlay — booking happens without leaving the CRM
         Calendly.initPopupWidget({
-          url: urlWithTz,                   // URL now carries ?timezone=IANA
-          prefill: { name, email },         // prefill the booking form
+          url: urlWithTz,
+          prefill: { name, email },
           utm: { utmSource: 'Infinite CRM' },
         })
-        // Show the side copy widget — Calendly's form doesn't reliably prefill
-        // phone, so agents keep needing quick access to lead info while booking.
         setCopyPanelOpen(true)
         return
       }
     } catch (e) {
       console.warn('[Calendly] popup widget unavailable, falling back to new tab', e)
     }
-    // Fallback path — open in a new tab with query-string prefill
+    // Desktop fallback — new tab if the widget script failed to load
     const fallback = withPrefill(url, lead)
     if (fallback) window.open(fallback, '_blank', 'noopener,noreferrer')
   }
