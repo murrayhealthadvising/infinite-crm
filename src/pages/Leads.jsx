@@ -1852,46 +1852,9 @@ export default function Leads() {
     }
   }
 
-  // Restore scroll position. Keeps retrying for up to 2 seconds because:
-  //   (a) leads may still be fetching on mount → filtered is empty
-  //   (b) even after render, the DOM needs a tick to measure heights
-  //   (c) if the saved scrollTop is beyond scrollHeight, we need to wait
-  //       for enough rows to render before re-attempting
-  // Fires again whenever the filtered set grows to the point where the
-  // target scroll position becomes reachable.
+  // (The scroll-restore effect is declared AFTER `filtered` is computed —
+  // see below — because its deps reference filtered.length.)
   const restoredRef = useRef(false)
-  useEffect(() => {
-    if (view !== 'list' || restoredRef.current) return
-    let raw = 0
-    try { raw = parseInt(sessionStorage.getItem(SCROLL_KEY) || '0', 10) || 0 } catch {}
-    if (!raw) { restoredRef.current = true; return }
-
-    let tries = 0
-    const MAX_TRIES = 30  // ~2s at 60fps
-    const tick = () => {
-      const el = listScrollRef.current
-      if (!el) {
-        if (tries++ < MAX_TRIES) requestAnimationFrame(tick)
-        return
-      }
-      const maxScroll = el.scrollHeight - el.clientHeight
-      if (maxScroll >= raw) {
-        // Enough content is rendered — jump to the saved spot and we're done.
-        el.scrollTop = raw
-        restoredRef.current = true
-        return
-      }
-      // Not enough rows yet — scroll to current bottom to trigger the
-      // "near bottom" auto-load, then try again next frame.
-      el.scrollTop = maxScroll
-      if (tries++ < MAX_TRIES) requestAnimationFrame(tick)
-      else restoredRef.current = true  // give up gracefully
-    }
-    const id = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(id)
-    // Re-run when filtered length changes — that's when new data arrives
-    // after a slow fetch and we might finally have enough rows to hit `raw`.
-  }, [view, filtered.length])
 
   // Delete-all double-confirm modal state
   const [showDeleteAll, setShowDeleteAll] = useState(false)
@@ -1954,6 +1917,45 @@ export default function Leads() {
       sessionStorage.setItem('leads:returnTo', '/leads')
     } catch {}
   }, [filtered])
+
+  // Restore scroll position. Must be AFTER `filtered` is declared because
+  // its deps reference filtered.length. Keeps retrying for up to ~2 seconds:
+  //   (a) leads may still be fetching on mount → filtered is empty
+  //   (b) even after render, the DOM needs a tick to measure heights
+  //   (c) if the saved scrollTop is beyond scrollHeight, we need to wait
+  //       for enough rows to render before re-attempting
+  // Re-fires whenever filtered.length changes so late-arriving data
+  // triggers one more restore attempt.
+  useEffect(() => {
+    if (view !== 'list' || restoredRef.current) return
+    let raw = 0
+    try { raw = parseInt(sessionStorage.getItem(SCROLL_KEY) || '0', 10) || 0 } catch {}
+    if (!raw) { restoredRef.current = true; return }
+
+    let tries = 0
+    const MAX_TRIES = 30  // ~2s at 60fps
+    let rafId = 0
+    const tick = () => {
+      const el = listScrollRef.current
+      if (!el) {
+        if (tries++ < MAX_TRIES) rafId = requestAnimationFrame(tick)
+        return
+      }
+      const maxScroll = el.scrollHeight - el.clientHeight
+      if (maxScroll >= raw) {
+        el.scrollTop = raw
+        restoredRef.current = true
+        return
+      }
+      // Not enough rows yet — scroll to current bottom to trigger the
+      // "near bottom" auto-load, then try again next frame.
+      el.scrollTop = maxScroll
+      if (tries++ < MAX_TRIES) rafId = requestAnimationFrame(tick)
+      else restoredRef.current = true  // give up gracefully
+    }
+    rafId = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(rafId)
+  }, [view, filtered.length])
 
   const toggleSelect = (id) => setSelected(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
   const toggleAll = () => setSelected(prev => prev.size === filtered.length ? new Set() : new Set(filtered.map(l => l.id)))
