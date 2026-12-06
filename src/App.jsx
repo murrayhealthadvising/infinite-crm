@@ -1,6 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AppProvider, useApp } from './context/AppContext'
-import { Component, Suspense, lazy, useEffect } from 'react'
+import { Component, Suspense, lazy, useEffect, useState } from 'react'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import PendingApproval from './pages/PendingApproval'
@@ -53,6 +53,7 @@ function safeLazy(importFn) {
 
 const Dashboard   = safeLazy(() => import('./pages/Dashboard'))
 const Leads       = safeLazy(() => import('./pages/Leads'))
+const MobileLeads = safeLazy(() => import('./pages/MobileLeads'))
 const Pipeline    = safeLazy(() => import('./pages/Pipeline'))
 const WarmBucket  = safeLazy(() => import('./pages/WarmBucket'))
 const Today       = safeLazy(() => import('./pages/Today'))
@@ -69,6 +70,20 @@ function RouteFallback() {
       Loading…
     </div>
   )
+}
+
+// Viewport-aware wrapper: below the lg breakpoint (1024px) we render the
+// stripped-down MobileLeads view (search + tap-to-expand + Call/Opt/Note),
+// above we render the full desktop Leads page (filters, kanban, bulk,
+// import, etc.). Re-evaluates on resize so rotating the iPad swaps modes.
+function LeadsForViewport() {
+  const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1024)
+  useEffect(() => {
+    const onResize = () => setNarrow(window.innerWidth < 1024)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  return narrow ? <MobileLeads /> : <Leads />
 }
 
 class ErrorBoundary extends Component {
@@ -236,7 +251,7 @@ function AuthGate() {
             <Route path="/" element={<Layout />}>
               <Route index element={<Navigate to="/dashboard" replace />} />
               <Route path="dashboard" element={<Dashboard />} />
-              <Route path="leads" element={<Leads />} />
+              <Route path="leads" element={<LeadsForViewport />} />
               <Route path="leads/:id" element={<LeadDetail />} />
               {/* Old /dial-bucket route redirects to /pipeline — buckets are stages now */}
               <Route path="dial-bucket" element={<Navigate to="/warm-bucket" replace />} />

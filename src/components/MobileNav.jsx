@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { Users, GitBranch, Sun, Thermometer, Settings } from 'lucide-react'
+import { Users, Settings } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 
 // Mobile bottom nav bar — shown only below the lg breakpoint (which is where
@@ -14,12 +14,13 @@ import { useApp } from '../context/AppContext'
 // the home indicator on notched iPhones. Height matches macOS/iOS native
 // tab bars (~56px + safe area) and is accounted for in Layout via pb-14 on
 // the main scroll region.
+// Mobile nav is deliberately thin. On a phone the agent is here to look
+// up a lead, call them, maybe jot a note — NOT to drag pipeline columns
+// or triage a Today list. We hide Today/Warm/Pipeline and leave only what
+// moves a call forward. Full features live on desktop.
 const ITEMS = [
-  { to: '/leads',       icon: Users,       label: 'Leads' },
-  { to: '/pipeline',    icon: GitBranch,   label: 'Pipeline' },
-  { to: '/today',       icon: Sun,         label: 'Today' },
-  { to: '/warm-bucket', icon: Thermometer, label: 'Warm' },
-  { to: '/settings',    icon: Settings,    label: 'Settings' },
+  { to: '/leads',    icon: Users,    label: 'Leads' },
+  { to: '/settings', icon: Settings, label: 'Settings' },
 ]
 
 export default function MobileNav() {
