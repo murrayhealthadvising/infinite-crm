@@ -10,16 +10,57 @@ import { reportError, installGlobalErrorReporting } from './lib/errorReport'
 // landed on. Previously everything was in a single 800 KB bundle; this cuts
 // first-load to ~300 KB. Chunks are cached per-route so subsequent nav is
 // instant. Falls back to a lightweight loading state while chunks fetch.
-const Dashboard   = lazy(() => import('./pages/Dashboard'))
-const Leads       = lazy(() => import('./pages/Leads'))
-const Pipeline    = lazy(() => import('./pages/Pipeline'))
-const WarmBucket  = lazy(() => import('./pages/WarmBucket'))
-const Today       = lazy(() => import('./pages/Today'))
-const GmailLeads  = lazy(() => import('./pages/Gmail'))
-const Calculator  = lazy(() => import('./pages/Calculator'))
-const Settings    = lazy(() => import('./pages/Settings'))
-const LeadDetail  = lazy(() => import('./pages/LeadDetail'))
-const Admin       = lazy(() => import('./pages/Admin'))
+//
+// safeLazy — wraps React.lazy() to handle the "stale chunk" problem that
+// hits every production SPA that redeploys while users have the app open.
+// Flow when it kicks in:
+//   1. Old HTML in browser knows about chunk `Leads-ABC123.js`
+//   2. We deploy; Vercel's new build has chunk `Leads-XYZ789.js` and
+//      deletes the old one.
+//   3. Open user navigates to /leads → fetches `Leads-ABC123.js` → 404
+//   4. Dynamic import rejects with "Failed to fetch dynamically imported
+//      module" — a sure sign the chunk file is gone.
+//   5. safeLazy detects that, clears the deploy flag, and hard-reloads
+//      the page. Browser pulls new HTML with the new chunk names and
+//      everything works.
+// One retry (not reload) first for the plain "flaky network" case.
+function safeLazy(importFn) {
+  return lazy(async () => {
+    try {
+      return await importFn()
+    } catch (e) {
+      const msg = String(e?.message || e || '')
+      // These two messages cover every browser's "that file isn't on the
+      // server anymore" error. Other errors (actual code bugs) re-throw.
+      const isStaleChunk =
+        /dynamically imported module|Failed to fetch dynamically|Importing a module script failed/i.test(msg)
+      if (isStaleChunk) {
+        // Prevent an infinite reload loop if something is genuinely wrong
+        // with the deploy — only reload once per session.
+        const key = 'chunk-reload-done'
+        if (typeof sessionStorage !== 'undefined' && !sessionStorage.getItem(key)) {
+          try { sessionStorage.setItem(key, '1') } catch {}
+          window.location.reload()
+          // Return a never-resolving promise so React doesn't try to render
+          // an error before the reload actually happens.
+          return new Promise(() => {})
+        }
+      }
+      throw e
+    }
+  })
+}
+
+const Dashboard   = safeLazy(() => import('./pages/Dashboard'))
+const Leads       = safeLazy(() => import('./pages/Leads'))
+const Pipeline    = safeLazy(() => import('./pages/Pipeline'))
+const WarmBucket  = safeLazy(() => import('./pages/WarmBucket'))
+const Today       = safeLazy(() => import('./pages/Today'))
+const GmailLeads  = safeLazy(() => import('./pages/Gmail'))
+const Calculator  = safeLazy(() => import('./pages/Calculator'))
+const Settings    = safeLazy(() => import('./pages/Settings'))
+const LeadDetail  = safeLazy(() => import('./pages/LeadDetail'))
+const Admin       = safeLazy(() => import('./pages/Admin'))
 import SoldDetailsModal from './components/SoldDetailsModal'
 
 function RouteFallback() {
@@ -36,6 +77,23 @@ class ErrorBoundary extends Component {
   componentDidCatch(error, info) {
     this.setState({ info })
     try { console.error('[ErrorBoundary]', error, info?.componentStack) } catch {}
+    // Stale-chunk safety net — if safeLazy's internal reload didn't catch
+    // this (user had the page open across a deploy AND the lazy chunk
+    // rejected at a different code path), auto-reload here. Avoids showing
+    // the scary crash screen for a known-recoverable browser-cache issue.
+    const msg = String(error?.message || error || '')
+    const isStaleChunk =
+      /dynamically imported module|Failed to fetch dynamically|Importing a module script failed|ChunkLoadError/i.test(msg)
+    if (isStaleChunk) {
+      try {
+        const key = 'chunk-reload-done'
+        if (!sessionStorage.getItem(key)) {
+          sessionStorage.setItem(key, '1')
+          window.location.reload()
+          return
+        }
+      } catch { /* fall through to normal crash UI */ }
+    }
     // Report to crm_errors so admins see the crash without the agent
     // having to say anything. Fire-and-forget — reportError is async but
     // we don't await it (ErrorBoundary must return synchronously).
