@@ -20,9 +20,13 @@ export default function MobileLeads() {
   const { leads, updateLead, user, tags, getTag } = useApp()
   const navigate = useNavigate()
   const [search, setSearch] = useState('')
-  const [expandedId, setExpandedId] = useState(null)
+  // Action sheet state. Only ONE lead can be "active" at a time — tapping
+  // a row opens the bottom sheet with every action for that lead. Keeps
+  // the list rows at a FIXED height so the virtualizer never has to
+  // recalculate — no more scroll jumps.
+  const [actionFor,   setActionFor]   = useState(null)
   const [quickNoteFor, setQuickNoteFor] = useState(null)
-  const [enrollFor, setEnrollFor] = useState(null)
+  const [enrollFor,    setEnrollFor]    = useState(null)
   const scrollRef = useRef(null)
   const safeLeads = Array.isArray(leads) ? leads : []
   const safeTags  = Array.isArray(tags)  ? tags  : []
@@ -72,19 +76,13 @@ export default function MobileLeads() {
         <VirtualList
           scrollRef={scrollRef}
           items={filtered}
-          itemHeight={expandedId ? 260 : 150}
-          overscan={6}
+          itemHeight={132}     /* EVERY row is 132px tall — no scroll jumps */
+          overscan={10}
           spacerGap={0}
           renderItem={(lead) => (
             <MobileLeadRow key={lead.id} lead={lead}
               tags={safeTags} getTag={getTag}
-              expanded={expandedId === lead.id}
-              onToggle={() => setExpandedId(x => x === lead.id ? null : lead.id)}
-              onOpen={() => navigate(`/leads/${lead.id}`)}
-              onQuickNote={() => setQuickNoteFor(lead.id)}
-              onEnroll={() => setEnrollFor(lead.id)}
-              updateLead={updateLead}
-              userId={user?.id} />
+              onTap={() => setActionFor(lead.id)} />
           )} />
         {filtered.length === 0 && (
           <div className="py-16 text-center text-[#5A6A7A] text-sm">
@@ -93,40 +91,118 @@ export default function MobileLeads() {
         )}
       </div>
 
+      {/* Action sheet — one lead at a time, all actions. Opens on tap. */}
+      {actionFor && (
+        <ActionSheet leadId={actionFor}
+          onClose={() => setActionFor(null)}
+          onOpen={() => { navigate(`/leads/${actionFor}`); setActionFor(null) }}
+          onQuickNote={() => { setQuickNoteFor(actionFor); setActionFor(null) }}
+          onEnroll={() => { setEnrollFor(actionFor); setActionFor(null) }}
+          updateLead={updateLead}
+          userId={user?.id} />
+      )}
       {quickNoteFor && <QuickNoteSheet leadId={quickNoteFor} onClose={() => setQuickNoteFor(null)} />}
-      {enrollFor && <EnrollSheet leadId={enrollFor} onClose={() => setEnrollFor(null)} />}
+      {enrollFor   && <EnrollSheet   leadId={enrollFor}   onClose={() => setEnrollFor(null)} />}
     </div>
   )
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// One lead row. Always visible: stage pill, name + opt-out badge, source
-// pill, PP countdown pill (when queued), phone/state/zip, email, latest
-// note preview. On expand: Call / Opt out / Note / Enroll / Copy pills.
+// Lead row — ALWAYS 132px tall, no expansion. Tap anywhere to open the
+// ActionSheet. Fixed height is the entire point: VirtualList uses it as
+// the authoritative row size, so scroll never jumps.
 // ────────────────────────────────────────────────────────────────────────────
-function MobileLeadRow({ lead, tags, getTag, expanded, onToggle, onOpen, onQuickNote, onEnroll, updateLead, userId }) {
+const ROW_HEIGHT = 132
+
+function MobileLeadRow({ lead, tags, getTag, onTap }) {
   const name = `${lead.first_name || ''} ${lead.last_name || ''}`.trim() || '—'
   const initials = (name === '—' ? '?' : name.split(' ').map(s => s[0]).slice(0, 2).join('')).toUpperCase()
   const phoneStr = displayPhone(lead.phone)
   const isOptedOut = lead.opted_out === true
 
-  // Stage lookup — resolve to a tag so we can use the same label + color as the Pipeline uses.
   const stageIdResolved = lead.stage || 'not-started'
   const stageTag = (typeof getTag === 'function' ? getTag(stageIdResolved) : null)
     || tags.find(t => t.id === stageIdResolved) || tags[0] || null
   const stageLabel = stageTag?.label || stageIdResolved
   const stageColor = stageTag?.color || '#8899AA'
-
   const campaign = (lead.campaign || lead.source || '').toString().trim()
-
-  // Latest note preview — show the last non-empty line of lead.notes so
-  // the agent sees "left vm" / "called back at 3" without expanding.
   const notesText = (lead.notes || '').trim()
   const latestNoteLine = notesText
     ? (notesText.split('\n').filter(l => l.trim()).pop() || '')
     : ''
 
+  return (
+    <div className="px-3 border-b border-[#1A2130] active:bg-[#1A2130] transition-colors flex items-center overflow-hidden"
+      style={{ height: ROW_HEIGHT }}
+      onClick={onTap}>
+      <div className="flex items-start gap-3 w-full overflow-hidden">
+        <div className="w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0 mt-0.5"
+          style={{
+            background: isOptedOut ? '#EF444420' : stageColor + '30',
+            color:      isOptedOut ? '#EF4444'   : stageColor,
+          }}>
+          {initials}
+        </div>
+        <div className="flex-1 min-w-0 overflow-hidden">
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className="text-[15px] font-semibold text-white truncate">{name}</p>
+            <span className="inline-flex items-center text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded flex-shrink-0"
+              style={{ background: stageColor + '15', color: stageColor, border: `1px solid ${stageColor}40` }}>
+              {stageLabel}
+            </span>
+            {isOptedOut && (
+              <span className="inline-flex items-center gap-0.5 text-[9px] font-mono px-1 py-0.5 rounded flex-shrink-0"
+                style={{ background: '#EF444415', color: '#EF4444', border: '1px solid #EF444440' }}>
+                <ShieldOff size={8} /> Out
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 mt-1 flex-wrap">
+            {campaign && (
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded truncate max-w-[160px]"
+                style={{ background: '#1A2130', color: '#8AB4F8', border: '1px solid #2A3547' }}>
+                {campaign}
+              </span>
+            )}
+            <PitchCountdown leadId={lead.id} />
+          </div>
+          <div className="flex items-center gap-2 text-[12px] text-[#8899AA] font-mono mt-1 min-w-0">
+            {phoneStr && <span className="truncate">{phoneStr}</span>}
+            {lead.state && <span className="flex-shrink-0">· {lead.state}{lead.zip ? ` ${lead.zip}` : ''}</span>}
+          </div>
+          {latestNoteLine && (
+            <p className="text-[11px] text-[#C0D0E0] truncate mt-0.5 flex items-center gap-1">
+              <StickyNote size={9} className="text-[#F59E0B] flex-shrink-0" />
+              <span className="truncate">{latestNoteLine}</span>
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Action sheet — opens from the bottom when a row is tapped. All lead
+// actions in one place: Call, Opt out, Note, Enroll, Copy, Open detail.
+// ────────────────────────────────────────────────────────────────────────────
+function ActionSheet({ leadId, onClose, onOpen, onQuickNote, onEnroll, updateLead, userId }) {
+  const { leads, tags, getTag } = useApp()
+  const safeTags = Array.isArray(tags) ? tags : []
+  const lead = (Array.isArray(leads) ? leads : []).find(l => l.id === leadId)
   const [copiedField, setCopiedField] = useState('')
+
+  if (!lead) return null
+  const name = `${lead.first_name || ''} ${lead.last_name || ''}`.trim() || '—'
+  const isOptedOut = lead.opted_out === true
+  const stageIdResolved = lead.stage || 'not-started'
+  const stageTag = (typeof getTag === 'function' ? getTag(stageIdResolved) : null)
+    || safeTags.find(t => t.id === stageIdResolved) || safeTags[0] || null
+  const stageLabel = stageTag?.label || stageIdResolved
+  const stageColor = stageTag?.color || '#8899AA'
+  const campaign = (lead.campaign || lead.source || '').toString().trim()
+  const notesText = (lead.notes || '').trim()
+
   const copy = async (field, value) => {
     if (!value) return
     try {
@@ -137,8 +213,7 @@ function MobileLeadRow({ lead, tags, getTag, expanded, onToggle, onOpen, onQuick
     } catch {}
   }
 
-  const toggleOptOut = async (e) => {
-    e.stopPropagation()
+  const toggleOptOut = async () => {
     const next = !isOptedOut
     const msg = next
       ? `Opt ${name} out? No more auto-texts and in-flight PP workflows stop.`
@@ -166,115 +241,102 @@ function MobileLeadRow({ lead, tags, getTag, expanded, onToggle, onOpen, onQuick
   }
 
   return (
-    <div className="px-3 py-2.5 border-b border-[#1A2130] active:bg-[#1A2130] transition-colors"
-      onClick={onToggle}>
-      <div className="flex items-start gap-3">
-        <div className="w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold flex-shrink-0 mt-0.5"
-          style={{
-            background: isOptedOut ? '#EF444420' : stageColor + '30',
-            color:      isOptedOut ? '#EF4444'   : stageColor,
-          }}>
-          {initials}
+    <div className="fixed inset-0 z-50 flex items-end" onClick={onClose}>
+      <div className="absolute inset-0 bg-black/60" />
+      <div className="relative w-full rounded-t-2xl border-t border-[#1A2130] max-h-[85vh] flex flex-col"
+        style={{
+          background: '#0E1318',
+          paddingBottom: 'env(safe-area-inset-bottom, 0px)',
+          isolation: 'isolate',
+          transform: 'translateZ(0)',
+        }}
+        onClick={e => e.stopPropagation()}>
+
+        {/* Handle bar */}
+        <div className="flex justify-center pt-2 pb-1 flex-shrink-0">
+          <div className="w-10 h-1 rounded-full" style={{ background: '#2A3547' }} />
         </div>
 
-        <div className="flex-1 min-w-0">
-          {/* Row 1: name + stage pill + opt-out badge */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <p className="text-[15px] font-semibold text-white truncate">{name}</p>
-            <span className="inline-flex items-center text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded flex-shrink-0"
-              style={{ background: stageColor + '15', color: stageColor, border: `1px solid ${stageColor}40` }}>
-              {stageLabel}
-            </span>
-            {isOptedOut && (
-              <span className="inline-flex items-center gap-0.5 text-[9px] font-mono px-1 py-0.5 rounded flex-shrink-0"
-                style={{ background: '#EF444415', color: '#EF4444', border: '1px solid #EF444440' }}>
-                <ShieldOff size={8} /> Out
-              </span>
-            )}
+        {/* Header — name, stage, source, close */}
+        <div className="px-4 pb-3 flex-shrink-0">
+          <div className="flex items-start gap-3">
+            <div className="flex-1 min-w-0">
+              <p className="text-lg font-bold text-white truncate">{name}</p>
+              <div className="flex items-center gap-2 mt-1 flex-wrap">
+                <span className="inline-flex items-center text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded"
+                  style={{ background: stageColor + '15', color: stageColor, border: `1px solid ${stageColor}40` }}>
+                  {stageLabel}
+                </span>
+                {campaign && (
+                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded"
+                    style={{ background: '#1A2130', color: '#8AB4F8', border: '1px solid #2A3547' }}>
+                    {campaign}
+                  </span>
+                )}
+                {isOptedOut && (
+                  <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded"
+                    style={{ background: '#EF444415', color: '#EF4444', border: '1px solid #EF444440' }}>
+                    <ShieldOff size={9} /> Opted out
+                  </span>
+                )}
+              </div>
+            </div>
+            <button onClick={onClose} className="p-1 text-[#5A6A7A] hover:text-white">
+              <X size={18} />
+            </button>
           </div>
-
-          {/* Row 2: source pill + PP countdown */}
-          <div className="flex items-center gap-2 mt-1 flex-wrap">
-            {campaign && (
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded"
-                style={{ background: '#1A2130', color: '#8AB4F8', border: '1px solid #2A3547' }}>
-                {campaign}
-              </span>
-            )}
-            {/* Countdown — only renders when the lead is queued for PP auto-text */}
-            <PitchCountdown leadId={lead.id} />
-          </div>
-
-          {/* Row 3: phone + state + email */}
-          <div className="flex items-center gap-2 text-[12px] text-[#8899AA] font-mono mt-1 min-w-0">
-            {phoneStr && <span className="truncate">{phoneStr}</span>}
-            {lead.state && <span className="flex-shrink-0">· {lead.state}{lead.zip ? ` ${lead.zip}` : ''}</span>}
-          </div>
-          {lead.email && (
-            <p className="text-[11px] text-[#5A6A7A] truncate mt-0.5">{lead.email}</p>
-          )}
-
-          {/* Latest note preview — only when a note exists, truncated. Lets the
-              agent see "left vm" / "called back at 3" without opening. */}
-          {latestNoteLine && !expanded && (
-            <p className="text-[11px] text-[#C0D0E0] truncate mt-1 flex items-center gap-1">
-              <StickyNote size={9} className="text-[#F59E0B] flex-shrink-0" />
-              <span className="truncate">{latestNoteLine}</span>
-            </p>
-          )}
         </div>
-      </div>
 
-      {expanded && (
-        <>
-          {/* Latest note (full) in expanded view, not truncated — agent gets
-              the context before deciding what to do. */}
+        {/* Scrollable body */}
+        <div className="flex-1 overflow-y-auto px-4 pb-4">
+          {/* Latest note (if any) */}
           {notesText && (
-            <div className="mt-2 ml-13 pl-0 p-2 rounded-md border border-[#1A2130]"
-              style={{ background: '#080B0F' }}>
-              <p className="text-[9px] font-mono uppercase tracking-wider text-[#5A6A7A] mb-1">Latest note</p>
-              <p className="text-[12px] text-[#C0D0E0] whitespace-pre-wrap">{notesText.slice(-600)}</p>
+            <div className="mb-3 p-3 rounded-lg border border-[#1A2130]" style={{ background: '#080B0F' }}>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-[#5A6A7A] mb-1">Latest note</p>
+              <p className="text-[13px] text-[#C0D0E0] whitespace-pre-wrap">{notesText.slice(-600)}</p>
             </div>
           )}
 
-          {/* Action row — Call hero + 3 utility buttons */}
-          <div className="mt-3 flex items-center gap-2" onClick={e => e.stopPropagation()}>
-            {lead.phone && (
-              <a href={`tel:${lead.phone}`} onClick={() => haptic.tap()}
-                className="flex-1 flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-bold text-black"
-                style={{ background: 'linear-gradient(135deg, #00E5C3, #3B82F6)' }}>
-                <PhoneCall size={16} /> Call
-              </a>
-            )}
+          {/* Hero Call row */}
+          {lead.phone && (
+            <a href={`tel:${lead.phone}`}
+              onClick={() => haptic.tap()}
+              className="w-full flex items-center justify-center gap-2 py-4 rounded-xl text-base font-bold text-black mb-3"
+              style={{ background: 'linear-gradient(135deg, #00E5C3, #3B82F6)' }}>
+              <PhoneCall size={18} /> Call {displayPhone(lead.phone)}
+            </a>
+          )}
+
+          {/* 2x2 action grid */}
+          <div className="grid grid-cols-2 gap-2 mb-3">
             <button onClick={toggleOptOut}
-              className="flex items-center justify-center px-3 py-3 rounded-xl text-xs font-semibold border"
+              className="flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold border"
               style={{
-                background: isOptedOut ? '#EF444415' : '#1A2130',
-                color:      isOptedOut ? '#EF4444'   : '#8899AA',
+                background: isOptedOut ? '#EF444415' : '#0D1117',
+                color:      isOptedOut ? '#EF4444'   : '#C0D0E0',
                 borderColor: isOptedOut ? '#EF444440' : '#1A2130',
-              }}
-              title={isOptedOut ? 'Opted out — tap to resume' : 'Opt out (stops auto-text + unenrolls PP)'}>
-              <Ban size={14} />
+              }}>
+              <Ban size={14} /> {isOptedOut ? 'Resume contact' : 'Opt out'}
             </button>
-            <button onClick={() => onQuickNote()}
-              className="flex items-center justify-center px-3 py-3 rounded-xl text-xs font-semibold border border-[#1A2130] text-[#F59E0B]"
-              title="Quick note">
-              <StickyNote size={14} />
+            <button onClick={onQuickNote}
+              className="flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold border border-[#1A2130] text-[#F59E0B]"
+              style={{ background: '#0D1117' }}>
+              <StickyNote size={14} /> Quick note
             </button>
-            <button onClick={() => onEnroll()}
-              className="flex items-center justify-center px-3 py-3 rounded-xl text-xs font-semibold border border-[#1A2130] text-[#A78BFA]"
-              title="Enroll in a PitchPrfct workflow">
-              <Zap size={14} />
+            <button onClick={onEnroll}
+              className="flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold border border-[#1A2130] text-[#A78BFA]"
+              style={{ background: '#0D1117' }}>
+              <Zap size={14} /> Enroll
             </button>
             <button onClick={onOpen}
-              className="flex items-center justify-center px-3 py-3 rounded-xl text-xs font-semibold border border-[#1A2130] text-[#8899AA]"
-              title="Open full detail">
-              →
+              className="flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold border border-[#1A2130] text-[#8899AA]"
+              style={{ background: '#0D1117' }}>
+              Open full →
             </button>
           </div>
 
           {/* Copy pills */}
-          <div className="mt-2 flex items-center gap-2 flex-wrap" onClick={e => e.stopPropagation()}>
+          <div className="flex items-center gap-2 flex-wrap">
             {name !== '—' && (
               <CopyPill label="Name" active={copiedField === 'name'}
                 onCopy={() => copy('name', name)} />
@@ -288,8 +350,8 @@ function MobileLeadRow({ lead, tags, getTag, expanded, onToggle, onOpen, onQuick
                 onCopy={() => copy('email', lead.email)} />
             )}
           </div>
-        </>
-      )}
+        </div>
+      </div>
     </div>
   )
 }
