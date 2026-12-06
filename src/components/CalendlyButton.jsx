@@ -93,150 +93,139 @@ function loadCalendlyWidget() {
   return calendlyLoadPromise
 }
 
-// Floating side widget shown alongside the Calendly popup. Calendly's overlay
-// doesn't reliably prefill the phone field (their form asks for it inside the
-// modal after the time is picked), so agents keep having to bounce back to the
-// CRM to grab digits. This panel pins the key lead fields to the top-right at
-// higher z-index than Calendly's overlay so you can click-to-copy without
-// juggling windows. Auto-dismisses when the Calendly overlay is removed.
-function CalendlyCopyPanel({ lead, onClose }) {
-  const [copied, setCopied] = useState('')
-  const rootRef = useRef(null)
+// Copy text with a fallback for browsers/contexts where the async Clipboard
+// API is unavailable or rejects (e.g. focus is inside an iframe).
+async function copyText(value) {
+  try { await navigator.clipboard.writeText(value); return true } catch {}
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = value
+    ta.style.position = 'fixed'; ta.style.opacity = '0'
+    document.body.appendChild(ta); ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch { return false }
+}
 
-  // Poll for Calendly overlay removal — when the user closes the popup we
-  // hide this widget too. Calendly injects `.calendly-overlay` into <body>.
+// Our own booking window. Calendly's official popup widget closes itself on
+// ANY click outside its iframe — including clicks on the Lead Info copy
+// panel — and no amount of event-blocking reliably stops it. So we don't use
+// their popup anymore: we open Calendly as a plain embedded iframe inside a
+// modal WE control, with the lead-info copy panel built into the same
+// window. Clicking Copy can't close anything. Close only with X / Esc /
+// clicking the dark backdrop.
+function CalendlyModal({ url, lead, onClose }) {
+  const [copied, setCopied] = useState('')
+
   useEffect(() => {
-    const iv = setInterval(() => {
-      if (!document.querySelector('.calendly-overlay')) onClose()
-    }, 500)
-    return () => clearInterval(iv)
+    const onKey = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+    }
   }, [onClose])
 
-  // CRITICAL: Calendly's popup installs a `mousedown` listener on the
-  // document in CAPTURE phase. When you tap a copy button in this panel,
-  // the mousedown hits document first → Calendly sees the target isn't
-  // in its iframe → closes itself before our React onClick ever runs.
-  //
-  // Fix: install OUR OWN capture-phase listener that runs BEFORE theirs
-  // (same phase, we install first → we fire first). If the event target
-  // is inside this panel, we call stopImmediatePropagation(), killing
-  // Calendly's listener for that event. Reinstalled on every mount so
-  // we're always earliest-registered.
-  useEffect(() => {
-    const swallow = (e) => {
-      if (rootRef.current && rootRef.current.contains(e.target)) {
-        e.stopImmediatePropagation()
-      }
-    }
-    const opts = { capture: true }
-    document.addEventListener('mousedown', swallow, opts)
-    document.addEventListener('mouseup',   swallow, opts)
-    document.addEventListener('click',     swallow, opts)
-    document.addEventListener('pointerdown', swallow, opts)
-    document.addEventListener('touchstart',  swallow, opts)
-    return () => {
-      document.removeEventListener('mousedown', swallow, opts)
-      document.removeEventListener('mouseup',   swallow, opts)
-      document.removeEventListener('click',     swallow, opts)
-      document.removeEventListener('pointerdown', swallow, opts)
-      document.removeEventListener('touchstart',  swallow, opts)
-    }
-  }, [])
+  // Embed URL — prefilled name/email + lead timezone, flagged as an inline
+  // embed so Calendly renders without its own page chrome.
+  const src = (() => {
+    try {
+      const u = new URL(withPrefill(url, lead))
+      u.searchParams.set('embed_type', 'Inline')
+      u.searchParams.set('embed_domain', window.location.hostname)
+      u.searchParams.set('hide_gdpr_banner', '1')
+      return u.toString()
+    } catch { return withPrefill(url, lead) }
+  })()
 
   const name = [lead?.first_name, lead?.last_name].filter(Boolean).join(' ').trim() || lead?.name || ''
-  // Phone: normalize to digits-only for one variant, keep pretty for display.
-  const phoneRaw = String(lead?.phone || '').trim()
-  const phoneDigits = phoneRaw.replace(/\D/g, '')
+  const rawDigits = String(lead?.phone || '').replace(/\D/g, '')
+  const phoneDigits = rawDigits.length === 11 && rawDigits.startsWith('1') ? rawDigits.slice(1) : rawDigits
   const phonePretty = phoneDigits.length === 10
     ? `(${phoneDigits.slice(0,3)}) ${phoneDigits.slice(3,6)}-${phoneDigits.slice(6)}`
-    : (phoneRaw || '')
+    : String(lead?.phone || '')
 
   const copy = async (label, value) => {
     if (!value) return
-    try {
-      await navigator.clipboard.writeText(value)
+    if (await copyText(value)) {
       setCopied(label)
-      setTimeout(() => setCopied(c => (c === label ? '' : c)), 1200)
-    } catch {}
+      setTimeout(() => setCopied(c => (c === label ? '' : c)), 1300)
+    }
   }
 
   const rows = [
     { label: 'Name',  value: name },
+    { label: 'Phone', value: phonePretty, altValue: phoneDigits.length === 10 ? phoneDigits : '' },
     { label: 'Email', value: lead?.email || '' },
-    { label: 'Phone', value: phonePretty, altValue: phoneDigits && phoneDigits.length === 10 ? phoneDigits : '' },
     { label: 'State', value: lead?.state || '' },
     { label: 'Zip',   value: lead?.zip || '' },
     { label: 'DOB',   value: lead?.dob ? formatDOB(lead.dob) : '' },
   ].filter(r => r.value)
 
   return createPortal(
-    <div
-      ref={rootRef}
-      // Sit above Calendly's overlay (theirs is ~9999). Fixed to viewport so
-      // it doesn't shift when Calendly locks body scroll.
-      style={{ position: 'fixed', top: 24, right: 24, zIndex: 10001, width: 260 }}
-      className="rounded-xl border border-[#1A2130] shadow-2xl overflow-hidden"
-      // Bubble-phase stopPropagation as belt-and-suspenders in addition to
-      // the document-level capture-phase listener installed in the effect
-      // above. Covers edge cases where a listener is attached to a
-      // specific element higher up the DOM tree.
-      onMouseDown={e => e.stopPropagation()}
-      onClick={e => e.stopPropagation()}
-      onPointerDown={e => e.stopPropagation()}
-      onTouchStart={e => e.stopPropagation()}
-    >
-      <div style={{ background: '#0E1318' }}>
-        <div className="flex items-center justify-between px-3 py-2 border-b border-[#1A2130]" style={{ background: '#111820' }}>
-          <div>
-            <p className="text-[10px] font-mono uppercase tracking-wider text-[#00E5C3]">Lead info</p>
-            <p className="text-[10px] text-[#3A4A5A] mt-0.5">Click to copy</p>
-          </div>
-          <button onClick={onClose}
-            className="p-1 rounded hover:bg-[#1A2130] text-[#5A6A7A] hover:text-white transition-colors"
-            title="Hide"
-          >
-            <X size={12} />
-          </button>
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }}
+      onClick={onClose}>
+      <div className="flex gap-3 items-stretch w-full max-w-[1180px]" style={{ height: 'min(88vh, 820px)' }}
+        onClick={e => e.stopPropagation()}>
+        {/* Calendly */}
+        <div className="flex-1 min-w-0 rounded-xl overflow-hidden relative shadow-2xl" style={{ background: '#fff' }}>
+          <iframe title="Book with Calendly" src={src}
+            className="w-full h-full block" style={{ border: 0 }} />
         </div>
-        {/* Timezone strip — reassurance that Calendly is showing times in the
-            LEAD's zone, not the agent's browser zone. If Calendly's URL param
-            didn't take (older embed cache, etc.) agent knows to switch manually
-            using Calendly's built-in timezone dropdown. */}
-        {tzLabelFor(lead) && (
-          <div className="px-3 py-1.5 border-b border-[#1A2130] flex items-center gap-1.5" style={{ background: '#0A1015' }}>
-            <span className="text-[9px] uppercase tracking-wider text-[#5A6A7A]">Times in</span>
-            <span className="text-[10px] font-mono text-[#00E5C3]">{tzLabelFor(lead)}</span>
-            <span className="text-[9px] text-[#3A4A5A]">· lead's local zone</span>
-          </div>
-        )}
-        <div className="p-2 space-y-1">
-          {rows.map(r => (
-            <div key={r.label} className="flex items-stretch gap-1">
-              <button
-                onClick={() => copy(r.label, r.value)}
-                className="flex-1 flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[#1A2130] transition-colors text-left"
-                title={`Copy ${r.label.toLowerCase()}`}
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="text-[9px] uppercase tracking-wider text-[#5A6A7A] leading-none mb-0.5">{r.label}</p>
-                  <p className="text-xs text-white truncate">{r.value}</p>
-                </div>
-                {copied === r.label
-                  ? <Check size={12} className="text-[#00E5C3] flex-shrink-0" />
-                  : <Copy size={11} className="text-[#5A6A7A] flex-shrink-0" />
-                }
-              </button>
-              {r.altValue && r.altValue !== r.value && (
-                <button
-                  onClick={() => copy(r.label + ' digits', r.altValue)}
-                  className="px-2 rounded-md hover:bg-[#1A2130] transition-colors text-[9px] text-[#5A6A7A] hover:text-white"
-                  title="Copy as digits only (no formatting)"
-                >
-                  {copied === r.label + ' digits' ? <Check size={10} className="text-[#00E5C3]" /> : '#'}
-                </button>
-              )}
+
+        {/* Lead info — click any row to copy */}
+        <div className="w-[270px] flex-shrink-0 rounded-xl border border-[#1A2130] shadow-2xl overflow-hidden flex flex-col"
+          style={{ background: '#0E1318' }}>
+          <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#1A2130]" style={{ background: '#111820' }}>
+            <div>
+              <p className="text-[10px] font-mono uppercase tracking-wider text-[#00E5C3]">Lead info</p>
+              <p className="text-[10px] text-[#5A6A7A] mt-0.5">Click to copy</p>
             </div>
-          ))}
+            <button onClick={onClose} title="Close (Esc)"
+              className="p-1.5 rounded hover:bg-[#1A2130] text-[#8899AA] hover:text-white">
+              <X size={16} />
+            </button>
+          </div>
+          {tzLabelFor(lead) && (
+            <div className="px-3 py-1.5 border-b border-[#1A2130] flex items-center gap-1.5" style={{ background: '#0A1015' }}>
+              <span className="text-[9px] uppercase tracking-wider text-[#5A6A7A]">Times in</span>
+              <span className="text-[10px] font-mono text-[#00E5C3]">{tzLabelFor(lead)}</span>
+              <span className="text-[9px] text-[#3A4A5A]">· lead's local zone</span>
+            </div>
+          )}
+          <div className="p-2 space-y-1 overflow-y-auto">
+            {rows.map(r => (
+              <div key={r.label} className="flex items-stretch gap-1">
+                <button onClick={() => copy(r.label, r.value)}
+                  className="flex-1 flex items-center justify-between gap-2 px-2 py-2 rounded-md hover:bg-[#1A2130] transition-colors text-left"
+                  title={`Copy ${r.label.toLowerCase()}`}>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[9px] uppercase tracking-wider text-[#5A6A7A] leading-none mb-1">{r.label}</p>
+                    <p className="text-[13px] text-white truncate">{r.value}</p>
+                  </div>
+                  {copied === r.label
+                    ? <span className="flex items-center gap-1 text-[10px] text-[#00E5C3] flex-shrink-0"><Check size={12} /> Copied</span>
+                    : <Copy size={12} className="text-[#5A6A7A] flex-shrink-0" />}
+                </button>
+                {r.altValue && r.altValue !== r.value && (
+                  <button onClick={() => copy(r.label + ' digits', r.altValue)}
+                    className="px-2 rounded-md hover:bg-[#1A2130] transition-colors text-[10px] text-[#5A6A7A] hover:text-white"
+                    title="Copy digits only (no formatting)">
+                    {copied === r.label + ' digits' ? <Check size={11} className="text-[#00E5C3]" /> : '#'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="mt-auto p-2 border-t border-[#1A2130]">
+            <a href={withPrefill(url, lead)} target="_blank" rel="noopener noreferrer"
+              className="flex items-center justify-center gap-1.5 py-1.5 rounded-md text-[11px] text-[#8899AA] hover:text-white hover:bg-[#1A2130]">
+              <ExternalLink size={11} /> Open in new tab instead
+            </a>
+          </div>
         </div>
       </div>
     </div>,
@@ -255,7 +244,7 @@ function formatDOB(dob) {
 export default function CalendlyButton({ lead }) {
   const { user } = useApp()
   const [open, setOpen] = useState(false)
-  const [copyPanelOpen, setCopyPanelOpen] = useState(false)
+  const [modalUrl, setModalUrl] = useState(null)   // Calendly URL open in our booking window
   const [links, setLinks] = useState(() => loadCalendlyLinks(user?.id))
   const ref = useRef(null)
 
@@ -279,60 +268,29 @@ export default function CalendlyButton({ lead }) {
   const hasLinks = all.length > 0
   const onlyOne = all.length === 1
 
-  // Detect mobile (iOS Safari/Chrome + Android). On mobile we SKIP the
-  // Calendly popup widget entirely — their iframe modal doesn't size right
-  // in mobile Safari (buttons get cut off, keyboard pushes layout wrong)
-  // and the agent has to pinch-zoom to interact. New-tab in the system
-  // browser works perfectly.
+  // Phones/tablets → open Calendly in the system browser (embedded
+  // calendars are cramped on a phone). Laptop → our own booking window.
   const isMobile = () => {
     if (typeof navigator === 'undefined') return false
     const ua = navigator.userAgent || ''
-    // Narrow viewport is a strong signal even on tablets we treat as mobile.
-    const narrow = typeof window !== 'undefined' && window.innerWidth <= 1024
+    const narrow = typeof window !== 'undefined' && window.innerWidth < 768
     return narrow || /iPhone|iPad|iPod|Android|Mobile/i.test(ua)
   }
 
-  const openLink = async (url) => {
+  const openLink = (url) => {
     if (!url) return
     setOpen(false)
-    const name = [lead?.first_name, lead?.last_name].filter(Boolean).join(' ').trim() || lead?.name || ''
-    const email = lead?.email || ''
-
-    // Mobile path — straight to a new tab in the system browser.
-    // window.open from a direct user-gesture click handler is allowed by
-    // iOS Safari and gets passed to the user's default browser if the CRM
-    // was opened from a different one.
     if (isMobile()) {
       const fallback = withPrefill(url, lead)
       if (fallback) window.open(fallback, '_blank', 'noopener,noreferrer')
       return
     }
-
-    // Desktop path — use Calendly's popup widget so booking stays in-app
-    // and the side copy panel can float next to it.
-    try {
-      const Calendly = await loadCalendlyWidget()
-      if (Calendly && typeof Calendly.initPopupWidget === 'function') {
-        const urlWithTz = withLeadTimezone(url, lead)
-        Calendly.initPopupWidget({
-          url: urlWithTz,
-          prefill: { name, email },
-          utm: { utmSource: 'Infinite CRM' },
-        })
-        setCopyPanelOpen(true)
-        return
-      }
-    } catch (e) {
-      console.warn('[Calendly] popup widget unavailable, falling back to new tab', e)
-    }
-    // Desktop fallback — new tab if the widget script failed to load
-    const fallback = withPrefill(url, lead)
-    if (fallback) window.open(fallback, '_blank', 'noopener,noreferrer')
+    setModalUrl(url)
   }
 
-  // Copy widget is rendered via portal so it appears alongside any variant.
-  const copyPanel = copyPanelOpen ? (
-    <CalendlyCopyPanel lead={lead} onClose={() => setCopyPanelOpen(false)} />
+  // Booking window (portal) — rendered alongside any button variant.
+  const copyPanel = modalUrl ? (
+    <CalendlyModal url={modalUrl} lead={lead} onClose={() => setModalUrl(null)} />
   ) : null
 
   // Zero-config state — button still visible, just sends to Settings
