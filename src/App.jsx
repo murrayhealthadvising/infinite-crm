@@ -1,9 +1,10 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AppProvider, useApp } from './context/AppContext'
-import { Component, Suspense, lazy } from 'react'
+import { Component, Suspense, lazy, useEffect } from 'react'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import PendingApproval from './pages/PendingApproval'
+import { reportError, installGlobalErrorReporting } from './lib/errorReport'
 // Route-based code splitting — each page lives in its own JS chunk, so the
 // initial page load only ships Login + Layout + whichever page the user
 // landed on. Previously everything was in a single 800 KB bundle; this cuts
@@ -35,6 +36,17 @@ class ErrorBoundary extends Component {
   componentDidCatch(error, info) {
     this.setState({ info })
     try { console.error('[ErrorBoundary]', error, info?.componentStack) } catch {}
+    // Report to crm_errors so admins see the crash without the agent
+    // having to say anything. Fire-and-forget — reportError is async but
+    // we don't await it (ErrorBoundary must return synchronously).
+    try {
+      reportError({
+        message: error?.message || String(error),
+        stack: error?.stack || null,
+        componentStack: info?.componentStack || null,
+        context: { source: 'ErrorBoundary' },
+      })
+    } catch {}
   }
   reset = () => this.setState({ error: null, info: null })
   reload = () => { try { window.location.reload() } catch {} }
@@ -195,6 +207,10 @@ function AuthGate() {
 
 
 export default function App() {
+  // Install window.onerror + unhandledrejection reporters once on mount.
+  // These catch things ErrorBoundary doesn't: async failures, event
+  // handler bugs, network errors that propagate without a catch, etc.
+  useEffect(() => { installGlobalErrorReporting() }, [])
   return (
     <ErrorBoundary>
       <AppProvider>

@@ -1,6 +1,7 @@
 import { Outlet } from 'react-router-dom'
 import Sidebar from './Sidebar'
 import MobileNav from './MobileNav'
+import CommandPalette from './CommandPalette'
 import { useApp } from '../context/AppContext'
 export default function Layout() {
   const { sidebarOpen } = useApp()
@@ -20,6 +21,9 @@ export default function Layout() {
         <Outlet />
       </main>
       <MobileNav />
+      {/* Global command palette — mounted on every authenticated page.
+          Triggered via Cmd+K / Ctrl+K from anywhere. Invisible until opened. */}
+      <CommandPalette />
     </div>
   )
 }

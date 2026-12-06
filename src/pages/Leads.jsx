@@ -7,6 +7,8 @@ import PitchCountdown from '../components/PitchCountdown'
 import EmailButton from '../components/EmailButton'
 import SoldBadge from '../components/SoldBadge'
 import BulkEnrollButton from '../components/BulkEnrollButton'
+import RecentlyWorkedBar from '../components/RecentlyWorkedBar'
+import { haptic } from '../lib/haptics'
 import { normalizePhone, displayPhone, copyPhoneValue } from '../lib/phone'
 import { localTimeFor, localHourFor, timezoneFor } from '../lib/timezone'
 
@@ -951,6 +953,7 @@ function LeadCard({ lead, selected, onSelect, onStageChange, onNoteChange, onNot
     const now = Date.now()
     if (now - lastCallRef.current < 2 * 60 * 1000) return
     lastCallRef.current = now
+    haptic.tap()  // ← subtle buzz confirms the Call button registered
     if (typeof addActivity === 'function') {
       addActivity(lead.id, 'call', `Called ${displayPhone(lead.phone) || lead.phone || ''}`.trim())
         .catch(e => console.error('[Leads] dial log failed', e))
@@ -995,6 +998,7 @@ function LeadCard({ lead, selected, onSelect, onStageChange, onNoteChange, onNot
       ? `Resume contact for ${fullName}? This will NOT re-enroll them automatically — you'd still need to click Enroll if you want PP to text them again.`
       : `Mark ${fullName} as "Opt Out"?\n\nThey won't receive any auto-texts going forward, and any in-flight PitchPrfct workflow will be stopped immediately. Manual Enroll will also refuse until you un-tick this.`
     if (!confirm(msg)) return
+    haptic.confirm()  // ← double-tap buzz confirms the destructive action
     const next = !nowOptedOut
     if (typeof updateLead === 'function') {
       try { await updateLead(lead.id, { opted_out: next }) } catch (err) { console.error('[opt-out] save failed', err); return }
@@ -2317,6 +2321,10 @@ export default function Leads() {
           )}
         </div>
       </div>
+
+      {/* Recently-worked strip — last 5-7 leads you opened. Jumps straight
+          back to a lead without searching. Hidden when empty. */}
+      <RecentlyWorkedBar />
 
       {/* Import status banner */}
       {importResult && (

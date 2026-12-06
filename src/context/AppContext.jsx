@@ -354,10 +354,26 @@ export function AppProvider({ children }) {
     } catch (e) { console.error('reorderTags failed:', e) }
   }
 
+  // Optimistic update. Local state flips INSTANTLY so the UI never feels
+  // laggy; the Supabase write happens in the background. If the DB rejects
+  // the write (RLS, network blip, quota), we roll back to the previous
+  // value — rare but handled. Previously we awaited the write first, which
+  // added 150-400ms of latency to every stage change / note save on a
+  // slow connection.
   const updateLead = async (id, updates) => {
     const now = new Date().toISOString()
-    try { await supabase.from('leads').update({ ...updates, last_activity: now }).eq('id', id) } catch (e) { console.error('updateLead error:', e) }
-    setLeads(prev => prev.map(l => l.id === id ? { ...l, ...updates, last_activity: now } : l))
+    let prevRow = null
+    setLeads(prev => prev.map(l => {
+      if (l.id === id) { prevRow = l; return { ...l, ...updates, last_activity: now } }
+      return l
+    }))
+    try {
+      const { error } = await supabase.from('leads').update({ ...updates, last_activity: now }).eq('id', id)
+      if (error) throw error
+    } catch (e) {
+      console.error('updateLead error — rolling back:', e)
+      if (prevRow) setLeads(prev => prev.map(l => l.id === id ? prevRow : l))
+    }
   }
 
   // Soft delete — sets leads.deleted_at = now() instead of destroying the

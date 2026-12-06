@@ -9,6 +9,7 @@ import CalendlyButton from '../components/CalendlyButton'
 import ComposeEmailModal from '../components/ComposeEmailModal'
 import ConversationPanel from '../components/ConversationPanel'
 import ApplicationSheet from '../components/ApplicationSheet'
+import { pushRecentLead } from '../lib/recentLeads'
 import { Phone, Mail, MapPin, Calendar, ArrowLeft, MessageSquare, PhoneCall, AtSign, StickyNote, ChevronDown, ChevronLeft as ChevronLeftIcon, ChevronRight as ChevronRightIcon, Zap, Send, User, Users, Home, DollarSign, Heart, Pencil, Check, X, Clock, FileText } from 'lucide-react'
 import { normalizePhone, displayPhone } from '../lib/phone'
 import { localTimeFor, localHourFor } from '../lib/timezone'
@@ -377,7 +378,10 @@ function InfoSection({ title, color, children }) {
 export default function LeadDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { leads, tags, updateLead, updateLeadStage, addActivity, getLeadActivities, deleteActivity, splitNotes, addReminder } = useApp()
+  const { leads, tags, updateLead, updateLeadStage, addActivity, getLeadActivities, deleteActivity, splitNotes, addReminder, user } = useApp()
+  // Record this lead as "recently worked" so it shows up in the strip at
+  // the top of the Leads page next time the agent comes back.
+  useEffect(() => { if (id && user?.id) pushRecentLead(user.id, id) }, [id, user?.id])
   const [showRemindMe, setShowRemindMe] = useState(false)
   const [showCompose, setShowCompose] = useState(false)
   // Paper application sheet open state. Button in the header toolbar.

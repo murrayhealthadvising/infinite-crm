@@ -3,6 +3,7 @@ import { X, Save, FileText, Check, Plus, Trash2, Download, User, Users, CreditCa
 import { useApp } from '../context/AppContext'
 import { supabase } from '../lib/supabase'
 import { generateApplicationPdf, MEDICAL_QUESTIONS } from '../lib/applicationPdf'
+import { haptic } from '../lib/haptics'
 
 // Paper-application-in-the-CRM. Opens as a right-side sheet on desktop,
 // bottom sheet on mobile. Pre-fills from the lead row, saves as the agent
@@ -145,6 +146,7 @@ export default function ApplicationSheet({ lead, open, onClose }) {
 
   const finalize = async () => {
     if (savingPdf) return
+    haptic.confirm()  // ← conversion moment, give it weight on mobile
     setSavingPdf(true); setPdfError(null)
     try {
       clearTimeout(saveTimer.current)
