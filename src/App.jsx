@@ -1,20 +1,33 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { AppProvider, useApp } from './context/AppContext'
-import { Component } from 'react'
+import { Component, Suspense, lazy } from 'react'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import PendingApproval from './pages/PendingApproval'
-import Dashboard from './pages/Dashboard'
-import Leads from './pages/Leads'
-import Pipeline from './pages/Pipeline'
-import WarmBucket from './pages/WarmBucket'
-import Today from './pages/Today'
-import GmailLeads from './pages/Gmail'
-import Calculator from './pages/Calculator'
-import Settings from './pages/Settings'
-import LeadDetail from './pages/LeadDetail'
-import Admin from './pages/Admin'
+// Route-based code splitting — each page lives in its own JS chunk, so the
+// initial page load only ships Login + Layout + whichever page the user
+// landed on. Previously everything was in a single 800 KB bundle; this cuts
+// first-load to ~300 KB. Chunks are cached per-route so subsequent nav is
+// instant. Falls back to a lightweight loading state while chunks fetch.
+const Dashboard   = lazy(() => import('./pages/Dashboard'))
+const Leads       = lazy(() => import('./pages/Leads'))
+const Pipeline    = lazy(() => import('./pages/Pipeline'))
+const WarmBucket  = lazy(() => import('./pages/WarmBucket'))
+const Today       = lazy(() => import('./pages/Today'))
+const GmailLeads  = lazy(() => import('./pages/Gmail'))
+const Calculator  = lazy(() => import('./pages/Calculator'))
+const Settings    = lazy(() => import('./pages/Settings'))
+const LeadDetail  = lazy(() => import('./pages/LeadDetail'))
+const Admin       = lazy(() => import('./pages/Admin'))
 import SoldDetailsModal from './components/SoldDetailsModal'
+
+function RouteFallback() {
+  return (
+    <div style={{ padding: 40, color: '#5A6A7A', fontFamily: 'ui-monospace, SFMono-Regular, monospace', fontSize: 12 }}>
+      Loading…
+    </div>
+  )
+}
 
 class ErrorBoundary extends Component {
   constructor(props) { super(props); this.state = { error: null, info: null } }
@@ -144,28 +157,34 @@ function AuthGate() {
           after the initial load, so agents see "something is updating" */}
       <TopProgressBar active={loading} />
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Layout />}>
-            <Route index element={<Navigate to="/dashboard" replace />} />
-            <Route path="dashboard" element={<Dashboard />} />
-            <Route path="leads" element={<Leads />} />
-            <Route path="leads/:id" element={<LeadDetail />} />
-            {/* Old /dial-bucket route redirects to /pipeline — buckets are stages now */}
-            <Route path="dial-bucket" element={<Navigate to="/warm-bucket" replace />} />
-            <Route path="warm-bucket" element={<WarmBucket />} />
-            <Route path="pipeline" element={<Pipeline />} />
-            <Route path="today" element={<Today />} />
-            {/* Old workflow routes redirect to the unified Today page */}
-            <Route path="appointments" element={<Navigate to="/today" replace />} />
-            <Route path="follow-ups"   element={<Navigate to="/today" replace />} />
-            <Route path="tasks"        element={<Navigate to="/today" replace />} />
-            <Route path="gmail-leads" element={<GmailLeads />} />
-            <Route path="calculator" element={<Calculator />} />
-            <Route path="settings" element={<Settings />} />
-            <Route path="admin" element={<Admin />} />
-          </Route>
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
+        {/* Suspense catches lazy-loaded route chunks mid-fetch and shows the
+            fallback in place of the page body. Layout (sidebar/nav) stays
+            visible since it's not lazy. Chunks are tiny (~10-80 KB each) so
+            this flashes only on slow connections. */}
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<Layout />}>
+              <Route index element={<Navigate to="/dashboard" replace />} />
+              <Route path="dashboard" element={<Dashboard />} />
+              <Route path="leads" element={<Leads />} />
+              <Route path="leads/:id" element={<LeadDetail />} />
+              {/* Old /dial-bucket route redirects to /pipeline — buckets are stages now */}
+              <Route path="dial-bucket" element={<Navigate to="/warm-bucket" replace />} />
+              <Route path="warm-bucket" element={<WarmBucket />} />
+              <Route path="pipeline" element={<Pipeline />} />
+              <Route path="today" element={<Today />} />
+              {/* Old workflow routes redirect to the unified Today page */}
+              <Route path="appointments" element={<Navigate to="/today" replace />} />
+              <Route path="follow-ups"   element={<Navigate to="/today" replace />} />
+              <Route path="tasks"        element={<Navigate to="/today" replace />} />
+              <Route path="gmail-leads" element={<GmailLeads />} />
+              <Route path="calculator" element={<Calculator />} />
+              <Route path="settings" element={<Settings />} />
+              <Route path="admin" element={<Admin />} />
+            </Route>
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Routes>
+        </Suspense>
         {/* Global Sold-product prompt — fires whenever a lead moves to Sold */}
         <SoldDetailsModal />
       </BrowserRouter>

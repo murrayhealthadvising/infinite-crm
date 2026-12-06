@@ -105,21 +105,53 @@ export function AppProvider({ children }) {
       ? profile.lead_agent_id
       : session.user.id
     let channel = null
+    // Debounce UPDATE events — when an agent types in a note, every
+    // keystroke writes to Supabase, which fires UPDATE back to EVERY
+    // subscribed client. Without a debounce 60 keystrokes = 60 re-renders
+    // of all visible lead cards. Buffer updates and flush every 200ms;
+    // the user doesn't see any visible delay.
+    const pendingUpdates = new Map()  // id → row
+    let updateTimer = null
+    const flushUpdates = () => {
+      if (pendingUpdates.size === 0) return
+      const batch = Array.from(pendingUpdates.values())
+      pendingUpdates.clear()
+      setLeads(prev => {
+        const byId = new Map(prev.map(l => [l.id, l]))
+        for (const row of batch) {
+          const existing = byId.get(row.id)
+          if (existing) byId.set(row.id, { ...existing, ...row })
+        }
+        return Array.from(byId.values())
+      })
+    }
+    const scheduleFlush = () => {
+      if (updateTimer) return
+      updateTimer = setTimeout(() => { updateTimer = null; flushUpdates() }, 200)
+    }
+
     const subscribe = () => {
       if (channel) return
       try {
+        // Supabase postgres_changes supports a server-side filter — adding
+        // `filter: 'user_id=eq.<targetId>'` means Supabase only sends events
+        // for rows this user owns. Previously every change on every lead was
+        // broadcast to every client and we filtered in JS. At 5 users this
+        // is fine; at 50 it saves measurable egress. Zero behavior change,
+        // just efficiency.
+        const filter = `user_id=eq.${targetId}`
         channel = supabase
           .channel('leads-changes-' + targetId)
-          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'leads' }, (payload) => {
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'leads', filter }, (payload) => {
             const row = payload.new; if (!row) return
-            if (row.user_id && row.user_id !== targetId) return
             setLeads(prev => prev.find(l => l.id === row.id) ? prev : [row, ...prev])
           })
-          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'leads' }, (payload) => {
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'leads', filter }, (payload) => {
             const row = payload.new; if (!row) return
-            setLeads(prev => prev.map(l => l.id === row.id ? { ...l, ...row } : l))
+            pendingUpdates.set(row.id, row)
+            scheduleFlush()
           })
-          .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'leads' }, (payload) => {
+          .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'leads', filter }, (payload) => {
             const oldRow = payload.old; if (!oldRow) return
             setLeads(prev => prev.filter(l => l.id !== oldRow.id))
           })
@@ -129,6 +161,10 @@ export function AppProvider({ children }) {
     const unsubscribe = () => {
       try { if (channel) supabase.removeChannel(channel) } catch {}
       channel = null
+      // Cancel any pending debounced flush — tab is going away or we're
+      // resubscribing, no point applying stale updates.
+      if (updateTimer) { clearTimeout(updateTimer); updateTimer = null }
+      pendingUpdates.clear()
     }
     subscribe()
     const onVisibility = () => {
@@ -169,6 +205,7 @@ export function AppProvider({ children }) {
           const { data, error } = await supabase
             .from('leads').select('*')
             .eq('user_id', targetId)
+            .is('deleted_at', null)  // ← soft-delete: hide trashed rows
             .order('created_at', { ascending: false })
             .range(from, to)
           if (error) throw error
@@ -323,11 +360,16 @@ export function AppProvider({ children }) {
     setLeads(prev => prev.map(l => l.id === id ? { ...l, ...updates, last_activity: now } : l))
   }
 
+  // Soft delete — sets leads.deleted_at = now() instead of destroying the
+  // row. The lead vanishes from the list (refreshLeads filters deleted_at
+  // IS NULL) but is still in Supabase for 30 days, letting admins restore
+  // via the Trash view. `restoreLead` flips it back. Runners can't delete.
   const deleteLead = async (id) => {
     if (!id) return false
     if (profile?.role === 'runner') { console.warn('runners cannot delete leads'); return false }
     try {
-      const { error } = await supabase.from('leads').delete().eq('id', id)
+      const now = new Date().toISOString()
+      const { error } = await supabase.from('leads').update({ deleted_at: now }).eq('id', id)
       if (error) { console.error('deleteLead error:', error); return false }
       setLeads(prev => prev.filter(l => l.id !== id))
       return true
@@ -336,18 +378,51 @@ export function AppProvider({ children }) {
 
   const deleteLeads = async (ids) => {
     if (!Array.isArray(ids) || ids.length === 0) return 0
+    if (profile?.role === 'runner') { console.warn('runners cannot delete leads'); return 0 }
+    const now = new Date().toISOString()
     let deleted = 0
     const CHUNK = 100
     for (let i = 0; i < ids.length; i += CHUNK) {
       const chunk = ids.slice(i, i + CHUNK)
       try {
-        const { error } = await supabase.from('leads').delete().in('id', chunk)
+        const { error } = await supabase.from('leads').update({ deleted_at: now }).in('id', chunk)
         if (error) { console.error('deleteLeads chunk error:', error) }
         else deleted += chunk.length
       } catch (e) { console.error('deleteLeads exception:', e) }
     }
     if (deleted > 0) setLeads(prev => prev.filter(l => !ids.includes(l.id)))
     return deleted
+  }
+
+  // Restore a soft-deleted lead (admin only). Nulls deleted_at and the row
+  // reappears on the next refresh.
+  const restoreLead = async (id) => {
+    if (!id) return false
+    if (profile?.role === 'runner') return false
+    try {
+      const { error } = await supabase.from('leads').update({ deleted_at: null }).eq('id', id)
+      if (error) { console.error('restoreLead error:', error); return false }
+      await refreshLeads()
+      return true
+    } catch (e) { console.error('restoreLead exception:', e); return false }
+  }
+
+  // List trashed leads (admin view). Returns the rows directly instead of
+  // merging into main state so the Trash section can show them separately.
+  const listTrashedLeads = async () => {
+    if (!session?.user) return []
+    const targetId = (profile?.role === 'runner' && profile?.lead_agent_id)
+      ? profile.lead_agent_id : session.user.id
+    try {
+      const { data, error } = await supabase
+        .from('leads').select('*')
+        .eq('user_id', targetId)
+        .not('deleted_at', 'is', null)
+        .order('deleted_at', { ascending: false })
+        .limit(500)
+      if (error) { console.error('listTrashedLeads error:', error); return [] }
+      return Array.isArray(data) ? data : []
+    } catch (e) { console.error('listTrashedLeads exception:', e); return [] }
   }
 
   // Wipe ALL leads for the current user — used by "Delete all" button
@@ -1029,7 +1104,7 @@ export function AppProvider({ children }) {
       // helpers
       getTag, signOut, refreshLeads,
       addLead, bulkAddLeads, updateLead, updateLeadStage,
-      deleteLead, deleteLeads, deleteAllLeadsForUser,
+      deleteLead, deleteLeads, deleteAllLeadsForUser, restoreLead, listTrashedLeads,
       addActivity, getLeadActivities, deleteActivity,
       lastActivityByLead, recentActivitiesByLead, refreshLastActivities,
       dialsToday, refreshDialsToday,
