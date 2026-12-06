@@ -468,6 +468,28 @@ export default function LeadDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prevId, nextId, id])
 
+  // Prefetch the next and previous leads' activities in the background so
+  // pressing ← or → feels instant — their activities are already in
+  // AppContext's cache by the time the agent nav's to them. Idle-callback'd
+  // so it never fights the current lead's fetch for a connection.
+  useEffect(() => {
+    if (typeof getLeadActivities !== 'function') return
+    const prefetchIds = [prevId, nextId].filter(Boolean)
+    if (prefetchIds.length === 0) return
+    const schedule = typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback
+      : (cb) => setTimeout(cb, 300)
+    const cancel = typeof window.cancelIdleCallback === 'function'
+      ? window.cancelIdleCallback
+      : clearTimeout
+    const handle = schedule(() => {
+      for (const pid of prefetchIds) {
+        try { getLeadActivities(pid) /* cached — no await */ } catch {}
+      }
+    }, { timeout: 2000 })
+    return () => cancel(handle)
+  }, [prevId, nextId, getLeadActivities])
+
   if (!lead) return (
     <div className="flex flex-col items-center justify-center h-full text-[#5A6A7A]">
       <p>Lead not found</p>

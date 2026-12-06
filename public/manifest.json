@@ -1,0 +1,32 @@
+{
+  "name": "Infinite CRM",
+  "short_name": "Infinite",
+  "description": "Health insurance CRM — dialer, pipeline, auto-text, applications",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#080B0F",
+  "theme_color": "#080B0F",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    { "name": "Today", "url": "/today" },
+    { "name": "Leads", "url": "/leads" },
+    { "name": "Pipeline", "url": "/pipeline" },
+    { "name": "Warm Bucket", "url": "/warm-bucket" }
+  ],
+  "prefer_related_applications": false
+}

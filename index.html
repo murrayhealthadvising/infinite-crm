@@ -3,6 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- PWA manifest so "Add to Home Screen" on iOS/Android launches as a
+         real standalone app with its own icon and no browser chrome. -->
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
     <!-- viewport-fit=cover — so we can pad for the notch/home indicator on
          newer iPhones via env(safe-area-inset-*). Applies to both iOS Safari
          AND iOS Chrome (they share the same WebKit engine). -->

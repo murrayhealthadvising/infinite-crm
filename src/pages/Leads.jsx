@@ -9,6 +9,7 @@ import SoldBadge from '../components/SoldBadge'
 import BulkEnrollButton from '../components/BulkEnrollButton'
 import RecentlyWorkedBar from '../components/RecentlyWorkedBar'
 import { haptic } from '../lib/haptics'
+import VirtualList from '../lib/virtualList'
 import { normalizePhone, displayPhone, copyPhoneValue } from '../lib/phone'
 import { localTimeFor, localHourFor, timezoneFor } from '../lib/timezone'
 
@@ -2443,23 +2444,34 @@ export default function Leads() {
       {view === 'list' ? (
         <div ref={listScrollRef} onScroll={handleListScroll}
           className="flex-1 overflow-y-auto p-3 md:p-5 space-y-3">
-          {filtered.slice(0, visibleCount).map(lead => (
-            <LeadCard key={lead.id} lead={lead}
-              selected={selected.has(lead.id)}
-              onSelect={toggleSelect}
-              onStageChange={(id, s) => typeof updateLeadStage === 'function' && updateLeadStage(id, s)}
-              onNoteChange={handleNoteChange}
-              onNoteBChange={handleNoteBChange}
-              onPriceChange={handlePriceChange}
-              onCampaignChange={handleCampaignChange}
-              onRunnerChange={handleRunnerChange}
-              runnerSuggestions={runnerSuggestions}
-              onTagsChange={handleTagsChange}
-              tagSuggestions={tagSuggestions}
-              onNavigate={id => navigate(`/leads/${id}`)}
-              onDelete={handleDeleteOne}
-              canDelete={can?.deleteLeads !== false && !isRunner} />
-          ))}
+          {/* Virtualized rendering — only the ~15-20 cards whose scroll
+              position overlaps the viewport (+ a small overscan buffer)
+              actually mount in the DOM. The rest live as phantom spacer
+              divs so scrollbar math still works. Keeps rendering snappy
+              even at 2000+ leads. */}
+          <VirtualList
+            scrollRef={listScrollRef}
+            items={filtered.slice(0, visibleCount)}
+            itemHeight={280}
+            overscan={6}
+            spacerGap={12}
+            renderItem={(lead) => (
+              <LeadCard key={lead.id} lead={lead}
+                selected={selected.has(lead.id)}
+                onSelect={toggleSelect}
+                onStageChange={(id, s) => typeof updateLeadStage === 'function' && updateLeadStage(id, s)}
+                onNoteChange={handleNoteChange}
+                onNoteBChange={handleNoteBChange}
+                onPriceChange={handlePriceChange}
+                onCampaignChange={handleCampaignChange}
+                onRunnerChange={handleRunnerChange}
+                runnerSuggestions={runnerSuggestions}
+                onTagsChange={handleTagsChange}
+                tagSuggestions={tagSuggestions}
+                onNavigate={id => navigate(`/leads/${id}`)}
+                onDelete={handleDeleteOne}
+                canDelete={can?.deleteLeads !== false && !isRunner} />
+            )} />
           {/* Load-more sentinel — if there are rows past the visible window
               (user hasn't scrolled far enough yet, or auto-expand hasn't
               caught up), show a button so they can jump the whole set in.

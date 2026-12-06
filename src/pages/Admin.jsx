@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useApp } from '../context/AppContext'
 import { supabase } from '../lib/supabase'
 import { Users, Mail, Shield, RefreshCw, Copy, Check, Edit2, Trash2 } from 'lucide-react'
+import TrashPanel from '../components/TrashPanel'
 
 // Derive a routing local-part from a first name OR an email. Lowercase, strips
 // punctuation, kept short. "Doug" → "doug" · "Murray Health" → "murray".
@@ -456,6 +457,13 @@ export default function Admin() {
           </div>
         )
       })()}
+
+      {/* Trash — soft-deleted leads with Restore. Lives at the bottom of the
+          Admin page because it's rare but important enough to always be
+          one click away. */}
+      <div className="mt-8">
+        <TrashPanel />
+      </div>
     </div>
   )
 }
