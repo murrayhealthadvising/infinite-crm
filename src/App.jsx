@@ -54,6 +54,7 @@ function safeLazy(importFn) {
 const Dashboard   = safeLazy(() => import('./pages/Dashboard'))
 const Leads       = safeLazy(() => import('./pages/Leads'))
 const MobileLeads = safeLazy(() => import('./pages/MobileLeads'))
+const MobileReminders = safeLazy(() => import('./pages/MobileReminders'))
 const Pipeline    = safeLazy(() => import('./pages/Pipeline'))
 const WarmBucket  = safeLazy(() => import('./pages/WarmBucket'))
 const Today       = safeLazy(() => import('./pages/Today'))
@@ -76,14 +77,26 @@ function RouteFallback() {
 // stripped-down MobileLeads view (search + tap-to-expand + Call/Opt/Note),
 // above we render the full desktop Leads page (filters, kanban, bulk,
 // import, etc.). Re-evaluates on resize so rotating the iPad swaps modes.
-function LeadsForViewport() {
+function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 1024)
   useEffect(() => {
     const onResize = () => setNarrow(window.innerWidth < 1024)
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
-  return narrow ? <MobileLeads /> : <Leads />
+  return narrow
+}
+function LeadsForViewport() {
+  return useNarrow() ? <MobileLeads /> : <Leads />
+}
+// Phone gets the Reminders tab; desktop uses the Today calendar (and the
+// pop-up notifier) so /reminders just forwards there on a laptop.
+function RemindersForViewport() {
+  return useNarrow() ? <MobileReminders /> : <Navigate to="/today" replace />
+}
+// Home: phone opens straight to the lead database, desktop to Dashboard.
+function HomeRedirect() {
+  return <Navigate to={useNarrow() ? '/leads' : '/dashboard'} replace />
 }
 
 class ErrorBoundary extends Component {
@@ -249,9 +262,10 @@ function AuthGate() {
         <Suspense fallback={<RouteFallback />}>
           <Routes>
             <Route path="/" element={<Layout />}>
-              <Route index element={<Navigate to="/dashboard" replace />} />
+              <Route index element={<HomeRedirect />} />
               <Route path="dashboard" element={<Dashboard />} />
               <Route path="leads" element={<LeadsForViewport />} />
+              <Route path="reminders" element={<RemindersForViewport />} />
               <Route path="leads/:id" element={<LeadDetail />} />
               {/* Old /dial-bucket route redirects to /pipeline — buckets are stages now */}
               <Route path="dial-bucket" element={<Navigate to="/warm-bucket" replace />} />
@@ -267,7 +281,7 @@ function AuthGate() {
               <Route path="settings" element={<Settings />} />
               <Route path="admin" element={<Admin />} />
             </Route>
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            <Route path="*" element={<HomeRedirect />} />
           </Routes>
         </Suspense>
         {/* Global Sold-product prompt — fires whenever a lead moves to Sold */}

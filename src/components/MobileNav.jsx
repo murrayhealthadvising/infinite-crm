@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { Users, Settings } from 'lucide-react'
+import { Users, Settings, Bell } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 
 // Mobile bottom nav bar — shown only below the lg breakpoint (which is where
@@ -19,8 +19,9 @@ import { useApp } from '../context/AppContext'
 // or triage a Today list. We hide Today/Warm/Pipeline and leave only what
 // moves a call forward. Full features live on desktop.
 const ITEMS = [
-  { to: '/leads',    icon: Users,    label: 'Leads' },
-  { to: '/settings', icon: Settings, label: 'Settings' },
+  { to: '/leads',     icon: Users,    label: 'Leads' },
+  { to: '/reminders', icon: Bell,     label: 'Reminders' },
+  { to: '/settings',  icon: Settings, label: 'Settings' },
 ]
 
 export default function MobileNav() {
