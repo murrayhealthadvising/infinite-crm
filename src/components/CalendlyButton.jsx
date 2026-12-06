@@ -101,6 +101,7 @@ function loadCalendlyWidget() {
 // juggling windows. Auto-dismisses when the Calendly overlay is removed.
 function CalendlyCopyPanel({ lead, onClose }) {
   const [copied, setCopied] = useState('')
+  const rootRef = useRef(null)
 
   // Poll for Calendly overlay removal — when the user closes the popup we
   // hide this widget too. Calendly injects `.calendly-overlay` into <body>.
@@ -110,6 +111,37 @@ function CalendlyCopyPanel({ lead, onClose }) {
     }, 500)
     return () => clearInterval(iv)
   }, [onClose])
+
+  // CRITICAL: Calendly's popup installs a `mousedown` listener on the
+  // document in CAPTURE phase. When you tap a copy button in this panel,
+  // the mousedown hits document first → Calendly sees the target isn't
+  // in its iframe → closes itself before our React onClick ever runs.
+  //
+  // Fix: install OUR OWN capture-phase listener that runs BEFORE theirs
+  // (same phase, we install first → we fire first). If the event target
+  // is inside this panel, we call stopImmediatePropagation(), killing
+  // Calendly's listener for that event. Reinstalled on every mount so
+  // we're always earliest-registered.
+  useEffect(() => {
+    const swallow = (e) => {
+      if (rootRef.current && rootRef.current.contains(e.target)) {
+        e.stopImmediatePropagation()
+      }
+    }
+    const opts = { capture: true }
+    document.addEventListener('mousedown', swallow, opts)
+    document.addEventListener('mouseup',   swallow, opts)
+    document.addEventListener('click',     swallow, opts)
+    document.addEventListener('pointerdown', swallow, opts)
+    document.addEventListener('touchstart',  swallow, opts)
+    return () => {
+      document.removeEventListener('mousedown', swallow, opts)
+      document.removeEventListener('mouseup',   swallow, opts)
+      document.removeEventListener('click',     swallow, opts)
+      document.removeEventListener('pointerdown', swallow, opts)
+      document.removeEventListener('touchstart',  swallow, opts)
+    }
+  }, [])
 
   const name = [lead?.first_name, lead?.last_name].filter(Boolean).join(' ').trim() || lead?.name || ''
   // Phone: normalize to digits-only for one variant, keep pretty for display.
@@ -139,15 +171,15 @@ function CalendlyCopyPanel({ lead, onClose }) {
 
   return createPortal(
     <div
+      ref={rootRef}
       // Sit above Calendly's overlay (theirs is ~9999). Fixed to viewport so
       // it doesn't shift when Calendly locks body scroll.
       style={{ position: 'fixed', top: 24, right: 24, zIndex: 10001, width: 260 }}
       className="rounded-xl border border-[#1A2130] shadow-2xl overflow-hidden"
-      // stopPropagation on EVERY pointer event: Calendly's popup listens for
-      // clicks on its backdrop and closes if it sees any pointer activity
-      // outside the iframe. Without these, tapping Copy in this panel
-      // dismisses the Calendly modal. Covers mousedown (which triggers the
-      // close), click, pointerdown, and touchstart (mobile).
+      // Bubble-phase stopPropagation as belt-and-suspenders in addition to
+      // the document-level capture-phase listener installed in the effect
+      // above. Covers edge cases where a listener is attached to a
+      // specific element higher up the DOM tree.
       onMouseDown={e => e.stopPropagation()}
       onClick={e => e.stopPropagation()}
       onPointerDown={e => e.stopPropagation()}
