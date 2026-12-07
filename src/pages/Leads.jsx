@@ -9,7 +9,6 @@ import SoldBadge from '../components/SoldBadge'
 import BulkEnrollButton from '../components/BulkEnrollButton'
 import RecentlyWorkedBar from '../components/RecentlyWorkedBar'
 import { haptic } from '../lib/haptics'
-import VirtualList from '../lib/virtualList'
 import { normalizePhone, displayPhone, copyPhoneValue } from '../lib/phone'
 import { localTimeFor, localHourFor, timezoneFor } from '../lib/timezone'
 
@@ -1819,16 +1818,16 @@ export default function Leads() {
   // doesn't scroll), so we save its scrollTop to sessionStorage on every scroll
   // and restore once the leads have rendered on mount.
   const listScrollRef = useRef(null)
-  const SCROLL_KEY   = 'leads:list:scrollTop'
+  const SCROLL_KEY   = 'leads:list:scrollTop'   // pixel fallback
+  const ANCHOR_KEY   = 'leads:list:anchor'      // { id, offset } — primary
   const VISIBLE_KEY  = 'leads:list:visibleCount'
 
-  // Windowed rendering — don't dump every LeadCard into the DOM at once.
+  // Append-only windowed rendering: cards render in chunks and are NEVER
+  // unmounted while you scroll. (The previous virtual-list unmounted cards
+  // and swapped in fixed-height spacers that didn't match real card heights
+  // — that mismatch was the tiny up/down jitter.)
   const CHUNK = 120
 
-  // Seed visibleCount from sessionStorage so when the agent comes back
-  // from LeadDetail, we render the same batch they had — otherwise only
-  // the first 120 are in the DOM and scrollTop gets clamped way above
-  // where they were.
   const [visibleCount, setVisibleCount] = useState(() => {
     try {
       const saved = parseInt(sessionStorage.getItem(VISIBLE_KEY) || '', 10)
@@ -1837,24 +1836,50 @@ export default function Leads() {
     return CHUNK
   })
 
-  // Reset the windowed render ceiling when the agent changes filters.
-  useEffect(() => { setVisibleCount(CHUNK) }, [search, stageFilter])
+  // Reset the window when the agent changes search/stage — but NOT on the
+  // first render. It used to fire on mount too, which wiped the saved
+  // visibleCount and broke "come back to where I was".
+  const filterMountedRef = useRef(false)
+  useEffect(() => {
+    if (!filterMountedRef.current) { filterMountedRef.current = true; return }
+    setVisibleCount(CHUNK)
+    try { sessionStorage.removeItem(ANCHOR_KEY); sessionStorage.removeItem(SCROLL_KEY) } catch {}
+    if (listScrollRef.current) listScrollRef.current.scrollTop = 0
+  }, [search, stageFilter])
 
-  // Persist visibleCount whenever it grows (scroll handler bumps it).
   useEffect(() => {
     try { sessionStorage.setItem(VISIBLE_KEY, String(visibleCount)) } catch {}
   }, [visibleCount])
 
+  // Save position as "which lead is at the top + how far it's scrolled past"
+  // instead of a raw pixel count. Survives new leads landing above you,
+  // cards changing height, etc. Throttled to one write per frame.
+  const scrollRafRef = useRef(0)
   const handleListScroll = () => {
-    const el = listScrollRef.current
-    if (!el) return
-    try { sessionStorage.setItem(SCROLL_KEY, String(el.scrollTop)) } catch {}
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 800
-    if (nearBottom) {
-      requestAnimationFrame(() => {
-        setVisibleCount(c => Math.min(c + CHUNK, 999999))
-      })
-    }
+    if (scrollRafRef.current) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0
+      const el = listScrollRef.current
+      if (!el) return
+      if (!restoredRef.current) return   // don't overwrite the saved spot mid-restore
+      try {
+        sessionStorage.setItem(SCROLL_KEY, String(el.scrollTop))
+        const rect = el.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 14)
+        const card = hit && hit.closest ? hit.closest('[data-lead-id]') : null
+        if (card && el.contains(card)) {
+          sessionStorage.setItem(ANCHOR_KEY, JSON.stringify({
+            id: card.getAttribute('data-lead-id'),
+            offset: card.offsetTop - el.scrollTop,
+          }))
+        } else if (el.scrollTop < 20) {
+          sessionStorage.removeItem(ANCHOR_KEY)
+        }
+      } catch {}
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 1200) {
+        setVisibleCount(c => (c < 999999 ? c + CHUNK : c))
+      }
+    })
   }
 
   // (The scroll-restore effect is declared AFTER `filtered` is computed —
@@ -1923,44 +1948,54 @@ export default function Leads() {
     } catch {}
   }, [filtered])
 
-  // Restore scroll position. Must be AFTER `filtered` is declared because
-  // its deps reference filtered.length. Keeps retrying for up to ~2 seconds:
-  //   (a) leads may still be fetching on mount → filtered is empty
-  //   (b) even after render, the DOM needs a tick to measure heights
-  //   (c) if the saved scrollTop is beyond scrollHeight, we need to wait
-  //       for enough rows to render before re-attempting
-  // Re-fires whenever filtered.length changes so late-arriving data
-  // triggers one more restore attempt.
+  // Restore scroll position when returning from a lead. Primary: scroll the
+  // saved anchor lead back to the exact offset it had. Fallback: raw pixel
+  // scrollTop. Retries for ~3s while leads finish loading / rendering.
   useEffect(() => {
     if (view !== 'list' || restoredRef.current) return
-    let raw = 0
+    let anchor = null, raw = 0
+    try { anchor = JSON.parse(sessionStorage.getItem(ANCHOR_KEY) || 'null') } catch {}
     try { raw = parseInt(sessionStorage.getItem(SCROLL_KEY) || '0', 10) || 0 } catch {}
-    if (!raw) { restoredRef.current = true; return }
+    if (!anchor && !raw) { restoredRef.current = true; return }
+    if (filtered.length === 0) return   // leads still loading — effect re-runs when they arrive
 
-    let tries = 0
-    const MAX_TRIES = 30  // ~2s at 60fps
-    let rafId = 0
+    // Make sure the anchor card is actually rendered.
+    if (anchor?.id) {
+      const idx = filtered.findIndex(l => l.id === anchor.id)
+      if (idx >= 0 && idx >= visibleCount - 5) {
+        setVisibleCount(Math.ceil((idx + 20) / CHUNK) * CHUNK)
+        return   // re-runs after the bigger batch renders
+      }
+      if (idx < 0) anchor = null   // lead no longer in this list → pixel fallback
+    }
+
+    let tries = 0, rafId = 0
     const tick = () => {
       const el = listScrollRef.current
-      if (!el) {
-        if (tries++ < MAX_TRIES) rafId = requestAnimationFrame(tick)
-        return
+      if (el) {
+        if (anchor?.id) {
+          const card = el.querySelector(`[data-lead-id="${CSS.escape(anchor.id)}"]`)
+          if (card) {
+            el.scrollTop = Math.max(0, card.offsetTop - (anchor.offset || 0))
+            restoredRef.current = true
+            return
+          }
+        } else {
+          const maxScroll = el.scrollHeight - el.clientHeight
+          if (maxScroll >= raw || tries > 20) {
+            el.scrollTop = Math.min(raw, maxScroll)
+            restoredRef.current = true
+            return
+          }
+        }
       }
-      const maxScroll = el.scrollHeight - el.clientHeight
-      if (maxScroll >= raw) {
-        el.scrollTop = raw
-        restoredRef.current = true
-        return
-      }
-      // Not enough rows yet — scroll to current bottom to trigger the
-      // "near bottom" auto-load, then try again next frame.
-      el.scrollTop = maxScroll
-      if (tries++ < MAX_TRIES) rafId = requestAnimationFrame(tick)
-      else restoredRef.current = true  // give up gracefully
+      if (tries++ < 180) rafId = requestAnimationFrame(tick)
+      else restoredRef.current = true
     }
     rafId = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(rafId)
-  }, [view, filtered.length])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, filtered.length, visibleCount])
 
   const toggleSelect = (id) => setSelected(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n })
   const toggleAll = () => setSelected(prev => prev.size === filtered.length ? new Set() : new Set(filtered.map(l => l.id)))
@@ -2443,20 +2478,14 @@ export default function Leads() {
       {/* Content */}
       {view === 'list' ? (
         <div ref={listScrollRef} onScroll={handleListScroll}
-          className="flex-1 overflow-y-auto p-3 md:p-5 space-y-3">
-          {/* Virtualized rendering — only the ~15-20 cards whose scroll
-              position overlaps the viewport (+ a small overscan buffer)
-              actually mount in the DOM. The rest live as phantom spacer
-              divs so scrollbar math still works. Keeps rendering snappy
-              even at 2000+ leads. */}
-          <VirtualList
-            scrollRef={listScrollRef}
-            items={filtered.slice(0, visibleCount)}
-            itemHeight={280}
-            overscan={6}
-            spacerGap={12}
-            renderItem={(lead) => (
-              <LeadCard key={lead.id} lead={lead}
+          className="relative flex-1 overflow-y-auto p-3 md:p-5 space-y-3"
+          style={{ overflowAnchor: 'auto', overscrollBehavior: 'contain' }}>
+          {/* Append-only list. Cards stay mounted once rendered, so nothing
+              shifts while scrolling. data-lead-id lets scroll-restore find
+              the exact card you were on. */}
+          {filtered.slice(0, visibleCount).map(lead => (
+            <div key={lead.id} data-lead-id={lead.id}>
+              <LeadCard lead={lead}
                 selected={selected.has(lead.id)}
                 onSelect={toggleSelect}
                 onStageChange={(id, s) => typeof updateLeadStage === 'function' && updateLeadStage(id, s)}
@@ -2471,7 +2500,8 @@ export default function Leads() {
                 onNavigate={id => navigate(`/leads/${id}`)}
                 onDelete={handleDeleteOne}
                 canDelete={can?.deleteLeads !== false && !isRunner} />
-            )} />
+            </div>
+          ))}
           {/* Load-more sentinel — if there are rows past the visible window
               (user hasn't scrolled far enough yet, or auto-expand hasn't
               caught up), show a button so they can jump the whole set in.
