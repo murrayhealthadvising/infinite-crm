@@ -4,6 +4,7 @@ import { useNavigate, useLocation } from 'react-router-dom'
 import { Bell, X, Check, Clock, ExternalLink } from 'lucide-react'
 import { formatDistanceToNow, format, isToday } from 'date-fns'
 import { useApp } from '../context/AppContext'
+import { reminderType } from '../lib/reminderMeta'
 
 // Desktop reminder pop-up. When you come back to the laptop — page load,
 // switching back to the tab, waking the computer — it re-pulls reminders
@@ -138,7 +139,9 @@ export default function ReminderNotifier() {
             <div key={r.id} className="px-4 py-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-white truncate">{name}</p>
+                  <p className="text-sm font-semibold text-white truncate">
+                    <span className="text-[10px] font-mono uppercase text-[#2DD4BF] mr-1.5">{reminderType(r)}</span>{name}
+                  </p>
                   {note && <p className="text-xs text-[#C0D0E0] mt-0.5 line-clamp-2">{note}</p>}
                   <p className="text-[10px] font-mono text-[#F59E0B] mt-1 flex items-center gap-1">
                     <Clock size={9} /> {isToday(d) ? format(d, 'h:mm a') : format(d, 'MMM d, h:mm a')} · {formatDistanceToNow(d, { addSuffix: true })}

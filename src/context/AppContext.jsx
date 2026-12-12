@@ -984,7 +984,7 @@ export function AppProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.user?.id, profile?.role, profile?.lead_agent_id])
 
-  const addReminder = async ({ lead_id, kind, due_at, end_at, note }) => {
+  const addReminder = async ({ lead_id, kind, due_at, end_at, note, all_day }) => {
     const uid = (profile?.role === 'runner' && profile?.lead_agent_id) ? profile.lead_agent_id : session?.user?.id
     if (!uid) return null
     const row = {
@@ -996,10 +996,20 @@ export function AppProvider({ children }) {
       // added by MIGRATE_LEAD_REMINDERS_END_AT.sql (safe if it already exists).
       // If your DB doesn't have the column yet, Supabase drops the extra key.
       ...(end_at ? { end_at } : {}),
+      // Day-only vs timed (MIGRATE_REMINDER_ALL_DAY.sql). Omitted when not given.
+      ...(typeof all_day === 'boolean' ? { all_day }
+          // Auto retention / birthday / ACA reminders are always day-only.
+          : /^\[(R[+-]?\d+|BDAY|ACA-PAY)\]/.test(note || '') ? { all_day: true } : {}),
       note: note || null,
     }
     try {
-      const { data } = await supabase.from('lead_reminders').insert([row]).select().single()
+      let { data, error } = await supabase.from('lead_reminders').insert([row]).select().single()
+      // If the all_day column hasn't been added yet, save without it rather
+      // than losing the reminder.
+      if (error && 'all_day' in row && /all_day/.test(error.message || '')) {
+        const { all_day: _drop, ...rest } = row
+        ;({ data, error } = await supabase.from('lead_reminders').insert([rest]).select().single())
+      }
       if (data) {
         setReminders(prev => [...prev, data].sort((a, b) => new Date(a.due_at || 0) - new Date(b.due_at || 0)))
         // Fire-and-forget Google Calendar sync so reminders land on Nic's
@@ -1052,8 +1062,12 @@ export function AppProvider({ children }) {
     // Optimistic update first
     setReminders(prev => prev.map(r => r.id === id ? { ...r, ...patch } : r))
     try {
-      const { data } = await supabase.from('lead_reminders').update(patch).eq('id', id).select().single()
-      if (data) setReminders(prev => prev.map(r => r.id === id ? data : r))
+      let { data, error } = await supabase.from('lead_reminders').update(patch).eq('id', id).select().single()
+      if (error && 'all_day' in patch && /all_day/.test(error.message || '')) {
+        const { all_day: _drop, ...rest } = patch
+        ;({ data, error } = await supabase.from('lead_reminders').update(rest).eq('id', id).select().single())
+      }
+      if (data) setReminders(prev => prev.map(r => r.id === id ? { ...data, ...('all_day' in patch && data.all_day === undefined ? { all_day: patch.all_day } : {}) } : r))
       return data
     } catch (e) {
       console.error('updateReminder failed:', e)

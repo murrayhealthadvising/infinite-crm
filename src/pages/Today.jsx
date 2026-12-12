@@ -13,6 +13,7 @@ import {
 } from 'date-fns'
 import { displayPhone } from '../lib/phone'
 import TimeGridCalendar from '../components/TimeGridCalendar'
+import { isUntimed, dayAnchor } from '../lib/reminderMeta'
 
 // Reminder kinds — same accent color everywhere (calendar block, sidebar row).
 const KIND_META = {
@@ -104,7 +105,7 @@ function eventPosition(reminder) {
 // ─────────────────────────────────────────────────────────────────────────────
 export default function Today() {
   const {
-    reminders, leads, addReminder, updateReminder, completeReminder,
+    reminders, leads, addReminder, updateReminder, completeReminder, uncompleteReminder,
     snoozeReminder, deleteReminder, dialsToday, addActivity,
   } = useApp()
   const navigate = useNavigate()
@@ -215,6 +216,7 @@ export default function Today() {
       kind: r.kind,
       note: r.note,
       lead_id: r.lead_id,
+      with_time: !isUntimed(r),
     })
     setShowAdd(true)
   }
@@ -243,15 +245,21 @@ export default function Today() {
     const r = (reminders || []).find(x => x.id === reminderId)
     if (!r || r.done_at) return
     const newDue = when.toISOString()
-    const patch = { due_at: newDue }
+    const patch = { due_at: newDue, all_day: false }   // dropped on the grid → it has a time now
     if (r.end_at && r.due_at) {
       const dur = new Date(r.end_at).getTime() - new Date(r.due_at).getTime()
       patch.end_at = new Date(when.getTime() + dur).toISOString()
     }
     updateReminder(reminderId, patch)
   }
+  // Dragged up onto a day's task strip → day-only (no time).
+  const dropReminderToDay = (reminderId, day) => {
+    const r = (reminders || []).find(x => x.id === reminderId)
+    if (!r || r.done_at) return
+    updateReminder(reminderId, { due_at: dayAnchor(day).toISOString(), all_day: true, end_at: null })
+  }
   const addAt = (when) => {
-    setAddSeed({ due_at: isoToLocalInput(when.toISOString()), kind: 'call' })
+    setAddSeed({ due_at: isoToLocalInput(when.toISOString()), kind: 'call', with_time: true })
     setEditing(null)
     setShowAdd(true)
   }
@@ -390,6 +398,8 @@ export default function Today() {
             onSlotClick={addAt}
             onReminderClick={editReminder}
             onDropAt={dropReminderAt}
+            onDropDay={dropReminderToDay}
+            onUncompleteReminder={uncompleteReminder}
             onCompleteReminder={completeReminder}
             onDeleteReminder={deleteReminder}
             onDayClick={(d) => { setAnchor(d); setView('day') }}
@@ -1020,12 +1030,10 @@ function ReminderModal({ leads, seed, editing, onClose, onSubmit, onDelete }) {
   // needed. Nic can toggle `withTime` if he wants to pin a specific hour;
   // otherwise the calendar shows it as a day-level chip.
   const [withTime, setWithTime] = useState(() => {
-    // Editing an existing reminder that has a non-default time → keep time on
-    if (!seed?.due_at) return false
-    try {
-      const d = new Date(seed.due_at)
-      return d.getMinutes() !== 0 || (d.getHours() !== 9 && d.getHours() !== 10)
-    } catch { return false }
+    // Day-only by default. Only on when the reminder already has a real time
+    // (or you clicked a time slot on the calendar).
+    if (typeof seed?.with_time === 'boolean') return seed.with_time
+    return false
   })
 
   const filteredLeads = (leadSearch
@@ -1042,10 +1050,13 @@ function ReminderModal({ leads, seed, editing, onClose, onSubmit, onDelete }) {
     e.preventDefault()
     setSaving(true)
     try {
+      // No time → store on the day at the 10:00 anchor, flagged all_day.
+      const dueLocal = withTime ? due : (due ? `${due.slice(0, 10)}T10:00` : '')
       const payload = {
         lead_id: leadId || null,
         kind,
-        due_at: localInputToIso(due),
+        due_at: localInputToIso(dueLocal),
+        all_day: !withTime,
         note: note.trim() || null,
       }
       if (multi && end) payload.end_at = localInputToIso(end)
@@ -1107,10 +1118,16 @@ function ReminderModal({ leads, seed, editing, onClose, onSubmit, onDelete }) {
                 {multi ? 'Starts' : 'When'}
               </label>
               <div className="flex items-center gap-3">
-                <label className="flex items-center gap-1.5 text-[10px] text-[#5A6A7A] cursor-pointer">
-                  <input type="checkbox" checked={withTime} onChange={e => setWithTime(e.target.checked)} className="accent-[#3B82F6]" />
-                  Specific time
-                </label>
+                <button type="button" onClick={() => {
+                    if (!withTime && due && /T10:00$/.test(due)) setDue(`${due.slice(0, 10)}T09:00`)
+                    setWithTime(v => !v)
+                  }}
+                  className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md border"
+                  style={withTime
+                    ? { color: '#2DD4BF', borderColor: '#2DD4BF60', background: '#2DD4BF12' }
+                    : { color: '#8899AA', borderColor: '#1A2130' }}>
+                  <Clock size={11} /> {withTime ? 'Has a time · remove' : 'Add a time'}
+                </button>
                 <label className="flex items-center gap-1.5 text-[10px] text-[#5A6A7A] cursor-pointer">
                   <input type="checkbox" checked={multi} onChange={e => setMulti(e.target.checked)} className="accent-[#00E5C3]" />
                   Multi-day
@@ -1133,18 +1150,26 @@ function ReminderModal({ leads, seed, editing, onClose, onSubmit, onDelete }) {
                 className="w-full bg-[#080B0F] border border-[#1A2130] rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-[#00E5C340]" />
             )}
             <div className="flex gap-1.5 mt-2 flex-wrap">
-              {[
-                ['+ 1h',   () => isoToLocalInput(addHours(new Date(), 1).toISOString())],
-                ['+ 3h',   () => isoToLocalInput(addHours(new Date(), 3).toISOString())],
+              {(withTime ? [
+                ['+ 1h',     () => isoToLocalInput(addHours(new Date(), 1).toISOString())],
+                ['+ 3h',     () => isoToLocalInput(addHours(new Date(), 3).toISOString())],
                 ['Tmrw 9am', () => defaultTomorrow9am()],
-                ['+ 1 wk',  () => isoToLocalInput(addDays(new Date(), 7).toISOString())],
-              ].map(([label, fn]) => (
+                ['Tmrw 1pm', () => { const d = addDays(new Date(), 1); d.setHours(13, 0, 0, 0); return isoToLocalInput(d.toISOString()) }],
+              ] : [
+                ['Today',     () => isoToLocalInput(dayAnchor(new Date()).toISOString())],
+                ['Tomorrow',  () => isoToLocalInput(dayAnchor(addDays(new Date(), 1)).toISOString())],
+                ['In 3 days', () => isoToLocalInput(dayAnchor(addDays(new Date(), 3)).toISOString())],
+                ['Next week', () => isoToLocalInput(dayAnchor(addDays(new Date(), 7)).toISOString())],
+              ]).map(([label, fn]) => (
                 <button type="button" key={label} onClick={() => setDue(fn())}
                   className="text-[10px] px-2 py-0.5 rounded border border-[#1A2130] text-[#5A6A7A] hover:text-white hover:border-[#2A3547]">
                   {label}
                 </button>
               ))}
             </div>
+            {!withTime && (
+              <p className="text-[10px] text-[#5A6A7A] mt-1.5">No time — shows as a to-do at the top of that day.</p>
+            )}
           </div>
           {multi && (
             <div>

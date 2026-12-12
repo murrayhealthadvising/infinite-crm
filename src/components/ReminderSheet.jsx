@@ -4,6 +4,7 @@ import { X, Search, Bell, Check, Loader2 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { displayPhone } from '../lib/phone'
 import { haptic } from '../lib/haptics'
+import { dayAnchor } from '../lib/reminderMeta'
 
 // Mobile bottom sheet for creating a reminder. Two entry points:
 //   • From a lead's action sheet — lead is pre-picked (presetLeadId)
@@ -44,13 +45,22 @@ export default function ReminderSheet({ presetLeadId = null, onClose }) {
   const [leadId, setLeadId] = useState(presetLeadId)
   const [q, setQ] = useState('')
   const [kind, setKind] = useState('call')
-  const [when, setWhen] = useState(() => toLocalInput(at(1, 9)))
-  const [chipLabel, setChipLabel] = useState('Tomorrow 9am')
+  // Day-only by default; "Add a time" switches to exact times.
+  const [timed, setTimed] = useState(false)
+  const [when, setWhen] = useState(() => toLocalInput(dayAnchor(at(1, 9))))
+  const [chipLabel, setChipLabel] = useState('Tomorrow')
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const [done, setDone] = useState(false)
   const searchRef = useRef(null)
-  const chips = useMemo(quickChips, [])
+  const timeChips = useMemo(quickChips, [])
+  const dayChips = useMemo(() => [
+    { label: 'Today',     date: dayAnchor(new Date()) },
+    { label: 'Tomorrow',  date: dayAnchor(at(1, 10)) },
+    { label: 'In 3 days', date: dayAnchor(at(3, 10)) },
+    { label: 'Next week', date: dayAnchor(at(7, 10)) },
+  ], [])
+  const chips = timed ? timeChips : dayChips
 
   useEffect(() => { if (!presetLeadId) setTimeout(() => searchRef.current?.focus(), 80) }, [presetLeadId])
 
@@ -72,8 +82,8 @@ export default function ReminderSheet({ presetLeadId = null, onClose }) {
     if (!when || saving) return
     setSaving(true)
     try {
-      const due = new Date(when)
-      const row = await addReminder({ lead_id: leadId || null, kind, due_at: due.toISOString(), note: note.trim() || null })
+      const due = timed ? new Date(when) : dayAnchor(new Date(when))
+      const row = await addReminder({ lead_id: leadId || null, kind, due_at: due.toISOString(), all_day: !timed, note: note.trim() || null })
       if (row) {
         haptic.confirm()
         setDone(true)
@@ -147,7 +157,18 @@ export default function ReminderSheet({ presetLeadId = null, onClose }) {
 
           {/* When — quick chips + exact picker */}
           <div>
-            <p className="text-[10px] font-mono uppercase tracking-wider text-[#5A6A7A] mb-1.5">When</p>
+            <div className="flex items-center justify-between mb-1.5">
+              <p className="text-[10px] font-mono uppercase tracking-wider text-[#5A6A7A]">When</p>
+              <button onClick={() => {
+                  const next = !timed
+                  setTimed(next); setChipLabel('')
+                  if (next) { const d = new Date(when); d.setHours(9, 0, 0, 0); setWhen(toLocalInput(d)) }
+                }}
+                className="text-[11px] px-2.5 py-1 rounded-full border"
+                style={timed ? { color: '#2DD4BF', borderColor: '#2DD4BF60', background: '#2DD4BF12' } : { color: '#8899AA', borderColor: '#1A2130' }}>
+                {timed ? '🕐 Has a time · remove' : '🕐 Add a time'}
+              </button>
+            </div>
             <div className="flex flex-wrap gap-2 mb-2">
               {chips.map(c => (
                 <button key={c.label} onClick={() => { setWhen(toLocalInput(c.date)); setChipLabel(c.label) }}
@@ -159,8 +180,8 @@ export default function ReminderSheet({ presetLeadId = null, onClose }) {
                 </button>
               ))}
             </div>
-            <input type="datetime-local" value={when}
-              onChange={e => { setWhen(e.target.value); setChipLabel('') }}
+            <input type={timed ? 'datetime-local' : 'date'} value={timed ? when : when.slice(0, 10)}
+              onChange={e => { setWhen(timed ? e.target.value : `${e.target.value}T10:00`); setChipLabel('') }}
               className="w-full px-3 py-2.5 rounded-xl text-white bg-[#080B0F] border border-[#1A2130] outline-none focus:border-[#00E5C340]"
               style={{ fontSize: 16, colorScheme: 'dark' }} />
           </div>

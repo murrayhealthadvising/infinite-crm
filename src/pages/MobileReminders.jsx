@@ -6,6 +6,7 @@ import { format, isToday, isTomorrow, formatDistanceToNow } from 'date-fns'
 import { displayPhone } from '../lib/phone'
 import { haptic } from '../lib/haptics'
 import ReminderSheet from '../components/ReminderSheet'
+import { reminderType, isUntimed } from '../lib/reminderMeta'
 
 // Phone Reminders tab. Overdue / Today / Upcoming, tap ✓ to finish, tap
 // the lead to open it, "Tmrw" to push it a day. Anything set here also
@@ -15,10 +16,11 @@ import ReminderSheet from '../components/ReminderSheet'
 const cleanNote = (n) => String(n || '').replace(/^\[(R[+-]?\d+|ACA-PAY|BDAY)\]\s*/, '').trim()
 const KIND_LABEL = { call: 'Call', appt: 'Appt', task: 'Task' }
 
-function dueLabel(d) {
-  if (isToday(d)) return `Today ${format(d, 'h:mm a')}`
-  if (isTomorrow(d)) return `Tomorrow ${format(d, 'h:mm a')}`
-  return format(d, 'EEE MMM d · h:mm a')
+function dueLabel(d, untimed) {
+  const t = untimed ? '' : ` ${format(d, 'h:mm a')}`
+  if (isToday(d)) return `Today${t}`
+  if (isTomorrow(d)) return `Tomorrow${t}`
+  return format(d, 'EEE MMM d') + (untimed ? '' : ` · ${format(d, 'h:mm a')}`)
 }
 
 export default function MobileReminders() {
@@ -130,13 +132,13 @@ function ReminderRow({ r, lead, overdue, onDone, onSnooze, onOpenLead }) {
       <div className="flex-1 min-w-0" onClick={() => lead && onOpenLead(lead.id)}>
         <div className="flex items-center gap-2">
           <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded" style={{ background: '#1A2130', color: '#8899AA' }}>
-            {KIND_LABEL[r.kind] || 'Reminder'}
+            {reminderType(r)}
           </span>
           <p className="text-[15px] font-semibold text-white truncate">{name}</p>
         </div>
         {note && <p className="text-[13px] text-[#C0D0E0] mt-1 line-clamp-2">{note}</p>}
         <p className="text-[11px] font-mono mt-1 flex items-center gap-1" style={{ color: overdue ? '#EF4444' : '#8899AA' }}>
-          <Clock size={10} /> {overdue ? `${formatDistanceToNow(r._d)} overdue` : dueLabel(r._d)}
+          <Clock size={10} /> {overdue ? `${formatDistanceToNow(r._d)} overdue` : dueLabel(r._d, isUntimed(r))}
         </p>
       </div>
       <div className="flex flex-col gap-1.5 flex-shrink-0">
