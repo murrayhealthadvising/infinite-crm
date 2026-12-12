@@ -1,7 +1,7 @@
 import { useState, useMemo, useRef, useEffect, useLayoutEffect } from 'react'
 import { format, startOfDay, isSameDay, isPast, differenceInMinutes } from 'date-fns'
 import { Check, X, Clock } from 'lucide-react'
-import { isUntimed, reminderTitle, cleanReminderNote } from '../lib/reminderMeta'
+import { isUntimed, reminderTitle, reminderType, cleanReminderNote } from '../lib/reminderMeta'
 
 // Google-Calendar-style time grid (Day / 5 days / Week) for the Today page.
 //
@@ -23,7 +23,7 @@ const DAY_PX = HOUR_PX * 24
 const SNAP_MIN = 15
 const MAX_COLS = 4
 const MIN_BLOCK_MIN = 30
-const STRIP_ROWS = 4          // task rows shown per day before "+N more"
+const STRIP_ROWS = 4          // task cards shown per day before "+N more"
 const GCAL_COLOR = '#8AB4F8'
 const TASK_BAR = '#2DD4BF'
 
@@ -138,6 +138,14 @@ export default function TimeGridCalendar({
                 style={isNow ? { background: GCAL_COLOR, color: '#0B0F14', fontWeight: 600 } : { color: '#E3E8EE' }}>
                 {format(d, 'd')}
               </span>
+              {(() => {
+                const open = (tasksByDay.get(d.toDateString()) || []).filter(r => !r.done_at).length
+                return open > 0 ? (
+                  <span className="text-[10px] font-bold px-1.5 rounded-full" style={{ background: '#2DD4BF', color: '#0B0F14' }}>
+                    {open} task{open === 1 ? '' : 's'}
+                  </span>
+                ) : <span className="h-[15px]" />
+              })()}
             </button>
           )
         })}
@@ -147,7 +155,7 @@ export default function TimeGridCalendar({
       {showStrip && (
         <div className="grid flex-shrink-0 border-b border-[#1A2130] overflow-y-auto"
           style={{ gridTemplateColumns: gridCols, paddingRight: 8, maxHeight: stripExpanded ? '45vh' : 'none' }}>
-          <div className="text-[9px] font-mono uppercase tracking-wider text-[#5A6A7A] text-right pr-2 pt-1.5 leading-tight">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#C9D1D9] text-right pr-2 pt-2 leading-tight">
             Tasks
             {maxTasks > STRIP_ROWS && (
               <button onClick={() => setStripExpanded(v => !v)} className="block ml-auto mt-1 text-[#8AB4F8] normal-case tracking-normal text-[10px]">
@@ -164,7 +172,7 @@ export default function TimeGridCalendar({
             const extra = tasks.length - shown.length
             return (
               <div key={key}
-                className="px-0.5 py-1 space-y-0.5 border-l border-[#1A2130] min-w-0 min-h-[30px]"
+                className="px-1 py-1.5 space-y-1 border-l border-[#1A2130] min-w-0 min-h-[40px]"
                 style={{ background: stripOverKey === key ? '#2DD4BF14' : 'transparent' }}
                 onDragOver={(e) => { e.preventDefault(); if (stripOverKey !== key) setStripOverKey(key) }}
                 onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setStripOverKey(null) }}
@@ -187,7 +195,7 @@ export default function TimeGridCalendar({
                 ))}
                 {extra > 0 && (
                   <button onClick={() => setStripExpanded(true)}
-                    className="w-full text-left text-[11px] text-[#8899AA] hover:text-white px-1.5 py-0.5 rounded hover:bg-[#1A2130]">
+                    className="w-full text-left text-[12px] font-semibold text-[#C9D1D9] hover:text-white px-2 py-1 rounded-md border border-dashed border-[#2A3547] hover:bg-[#1A2130]">
                     +{extra} more
                   </button>
                 )}
@@ -342,14 +350,28 @@ export default function TimeGridCalendar({
   )
 }
 
-// Day-only reminder in the task strip — Google-Tasks style: greyed, circle
-// to check off, click the text to open/edit (and add a time if needed).
-// Drag it down onto the grid to give it a time.
+// Accent color per task type so you can tell them apart at a glance.
+function taskColor(type) {
+  if (type === 'Policy effective') return '#2DD4BF'   // teal
+  if (/check-in/.test(type))       return '#34D399'   // green
+  if (type === 'Birthday')         return '#F472B6'   // pink
+  if (type === 'ACA payment')      return '#FBBF24'   // amber
+  if (type === 'Call')             return '#60A5FA'   // blue
+  return '#A78BFA'                                     // purple (task/other)
+}
+
+// Day-only reminder in the task strip. Big, colored, hard to miss:
+// colored type label on top, lead name in bold white below, a large
+// circle to check it off. Overdue = red. Done = faded + crossed out.
+// Click to open/edit (add a time there); drag onto the grid to give it a time.
 function TaskChip({ r, lead, onOpen, onToggle }) {
   const done = !!r.done_at
   const overdue = !done && r.due_at && isPast(new Date(new Date(r.due_at).setHours(23, 59, 59, 999)))
-  const title = reminderTitle(r, lead)
+  const type = reminderType(r)
+  const color = overdue ? '#F87171' : taskColor(type)
+  const name = lead ? ([lead.first_name, lead.last_name].filter(Boolean).join(' ').trim() || lead.phone) : ''
   const note = cleanReminderNote(r.note)
+  const main = name || note || type
   return (
     <div draggable={!done}
       onDragStart={(e) => {
@@ -357,18 +379,28 @@ function TaskChip({ r, lead, onOpen, onToggle }) {
         e.dataTransfer.setData('text/grab-offset', '0')
         e.dataTransfer.effectAllowed = 'move'
       }}
-      className="group flex items-center gap-1.5 px-1.5 py-[3px] rounded cursor-pointer hover:bg-[#1A2130]"
-      style={{ background: '#141A22', opacity: done ? 0.4 : 0.85 }}
-      title={`${title}${note && lead ? ' — ' + note : ''}\nClick to edit · drag onto the calendar to give it a time`}
+      className="group flex items-center gap-2 pl-2 pr-1.5 py-1.5 rounded-md cursor-pointer transition-colors"
+      style={{
+        background: done ? '#11161D' : color + '1F',
+        border: `1px solid ${done ? '#1A2130' : color + '66'}`,
+        borderLeft: `4px solid ${done ? '#2A3547' : color}`,
+        opacity: done ? 0.45 : 1,
+      }}
+      title={`${reminderTitle(r, lead)}${note && name ? ' — ' + note : ''}\nClick to edit · drag onto the calendar to give it a time`}
       onClick={onOpen}>
       <button onClick={(e) => { e.stopPropagation(); onToggle() }}
-        className="w-3.5 h-3.5 rounded-full border flex items-center justify-center flex-shrink-0 hover:border-[#2DD4BF]"
-        style={{ borderColor: done ? TASK_BAR : overdue ? '#F87171' : '#7A8794', background: done ? TASK_BAR : 'transparent' }}
+        className="w-[18px] h-[18px] rounded-full border-2 flex items-center justify-center flex-shrink-0 hover:scale-110 transition-transform"
+        style={{ borderColor: done ? '#5A6A7A' : color, background: done ? '#5A6A7A' : 'transparent' }}
         title={done ? 'Mark not done' : 'Mark done'}>
-        {done && <Check size={9} className="text-[#0B0F14]" />}
+        {done && <Check size={11} className="text-[#0B0F14]" strokeWidth={3} />}
       </button>
-      <span className="text-[11px] truncate text-[#C9D1D9]" style={{ textDecoration: done ? 'line-through' : 'none' }}>{title}</span>
-      {!done && <Clock size={10} className="ml-auto flex-shrink-0 text-[#5A6A7A] opacity-0 group-hover:opacity-100" title="Open to add a time" />}
+      <div className="min-w-0 flex-1 leading-tight" style={{ textDecoration: done ? 'line-through' : 'none' }}>
+        <p className="text-[10px] font-bold uppercase tracking-wide truncate" style={{ color: done ? '#5A6A7A' : color }}>
+          {overdue ? `Overdue · ${type}` : type}
+        </p>
+        <p className="text-[13px] font-semibold text-white truncate">{main}</p>
+      </div>
+      {!done && <Clock size={12} className="flex-shrink-0 text-[#8899AA] opacity-0 group-hover:opacity-100" />}
     </div>
   )
 }
