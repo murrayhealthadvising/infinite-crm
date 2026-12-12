@@ -347,6 +347,8 @@
     ['state','State'],
     ['zip','ZIP'],
     ['age','Age'],
+    ['income','Income'],
+    ['household','Household size'],
     ['source','Source'],
     ['notes','Notes'],
   ]
@@ -425,11 +427,13 @@
       var v = (r.value || '').trim()
       if (!v) return
       if (k === 'external_id') return  // opted out — never sent
-      if (k === 'age') {
+      if (k === 'age' || k === 'household') {
         var n = parseInt(String(v).replace(/\D/g, ''))
         if (isFinite(n) && n > 0) payload[k] = n
         return
       }
+      // Income stays as text so ranges like "$50,000 - $75,000" come through
+      // exactly as GoldBar shows them (the lead card displays ranges as-is).
       payload[k] = v
     })
     // Default source to "GoldBar" if the user left it blank. If they typed

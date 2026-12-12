@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 import { Bell, X, Check, Clock, ExternalLink } from 'lucide-react'
 import { formatDistanceToNow, format, isToday } from 'date-fns'
 import { useApp } from '../context/AppContext'
@@ -31,6 +31,10 @@ function writeAcks(uid, acks) {
 export default function ReminderNotifier() {
   const { reminders, refreshReminders, completeReminder, snoozeReminder, leads, user } = useApp()
   const navigate = useNavigate()
+  const location = useLocation()
+  // The Today page already lists overdue reminders in its side rail — the
+  // pop-up there just covers the calendar. Stay quiet on /today.
+  const onToday = location.pathname.startsWith('/today')
   const uid = user?.id
   const [isDesktop, setIsDesktop] = useState(() => typeof window !== 'undefined' && window.innerWidth >= 1024)
   const [acks, setAcks] = useState(() => readAcks(uid))
@@ -90,12 +94,12 @@ export default function ReminderNotifier() {
     setAcks(next); writeAcks(uid, next)
   }
 
-  if (!isDesktop || due.length === 0) return null
+  if (!isDesktop || onToday || due.length === 0) return null
 
   if (hidden) {
     return createPortal(
       <button onClick={() => setHidden(false)}
-        className="fixed top-4 right-4 z-[9000] flex items-center gap-2 px-3 py-2 rounded-full shadow-2xl border border-[#00E5C340] text-sm font-semibold text-[#00E5C3]"
+        className="fixed top-4 right-4 z-40 flex items-center gap-2 px-3 py-2 rounded-full shadow-2xl border border-[#00E5C340] text-sm font-semibold text-[#00E5C3]"
         style={{ background: '#0E1318' }}>
         <Bell size={14} /> {due.length} due
       </button>,
@@ -107,7 +111,7 @@ export default function ReminderNotifier() {
   const more = due.length - shown.length
 
   return createPortal(
-    <div className="fixed top-4 right-4 z-[9000] w-[380px] rounded-2xl border border-[#1A2130] shadow-2xl overflow-hidden"
+    <div className="fixed top-4 right-4 z-40 w-[380px] rounded-2xl border border-[#1A2130] shadow-2xl overflow-hidden"
       style={{ background: '#0E1318' }}>
       <div className="flex items-center justify-between px-4 py-3 border-b border-[#1A2130]" style={{ background: '#00E5C30D' }}>
         <p className="text-sm font-bold text-white flex items-center gap-2">

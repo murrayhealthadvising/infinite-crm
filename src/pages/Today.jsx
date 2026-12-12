@@ -12,6 +12,7 @@ import {
   startOfDay, endOfDay, differenceInMinutes, differenceInDays,
 } from 'date-fns'
 import { displayPhone } from '../lib/phone'
+import TimeGridCalendar from '../components/TimeGridCalendar'
 
 // Reminder kinds — same accent color everywhere (calendar block, sidebar row).
 const KIND_META = {
@@ -108,7 +109,13 @@ export default function Today() {
   } = useApp()
   const navigate = useNavigate()
 
-  const [view, setView] = useState('month')          // 'month' | 'week'
+  // 'day' | '5day' | 'week' | 'month' — remembered between visits.
+  // Default is 5 days starting today, same as Nic's Google Calendar.
+  const [view, setViewState] = useState(() => {
+    try { const v = localStorage.getItem('today:view'); if (['day','5day','week','month'].includes(v)) return v } catch {}
+    return '5day'
+  })
+  const setView = (v) => { setViewState(v); try { localStorage.setItem('today:view', v) } catch {} }
   const [anchor, setAnchor] = useState(new Date())   // any date inside the visible range
   const [showAdd, setShowAdd] = useState(false)
   const [addSeed, setAddSeed] = useState(null)       // prefill data for the add/edit modal
@@ -119,7 +126,9 @@ export default function Today() {
   // connected their Google account in Settings.
   const gcalConnected = isGcalConnected()
   const [showGcal, setShowGcal] = useState(() => {
-    try { return localStorage.getItem('today:showGcal') === '1' } catch { return false }
+    // On by default once Google is connected — the point is to see the
+    // whole day in one place. Turning it off is remembered.
+    try { const v = localStorage.getItem('today:showGcal'); return v === null ? true : v === '1' } catch { return true }
   })
   const [gcalEvents, setGcalEvents] = useState([])
   const [gcalLoading, setGcalLoading] = useState(false)
@@ -128,14 +137,22 @@ export default function Today() {
   // Fetch GCal events when overlay is on and range changes. Range is the
   // whole visible grid, not just the current month: month view shows leading/
   // trailing week days from adjacent months, so we widen to cover those too.
+  // Days shown in the time-grid views.
+  const gridDays = useMemo(() => {
+    if (view === 'day')  return [startOfDay(anchor)]
+    if (view === '5day') return Array.from({ length: 5 }, (_, i) => addDays(startOfDay(anchor), i))
+    const ws = startOfWeek(anchor, { weekStartsOn: 0 })
+    return Array.from({ length: 7 }, (_, i) => addDays(ws, i))
+  }, [view, anchor])
+
   useEffect(() => {
     if (!showGcal || !gcalConnected) { setGcalEvents([]); return }
     const timeMin = view === 'month'
       ? startOfWeek(startOfMonth(anchor), { weekStartsOn: 0 })
-      : startOfWeek(anchor, { weekStartsOn: 0 })
+      : startOfDay(gridDays[0])
     const timeMax = view === 'month'
       ? endOfWeek(endOfMonth(anchor), { weekStartsOn: 0 })
-      : endOfWeek(anchor, { weekStartsOn: 0 })
+      : endOfDay(gridDays[gridDays.length - 1])
     let cancelled = false
     setGcalLoading(true); setGcalError(null)
     listGoogleEvents({ timeMin, timeMax }).then(res => {
@@ -145,7 +162,7 @@ export default function Today() {
       setGcalLoading(false)
     })
     return () => { cancelled = true }
-  }, [showGcal, gcalConnected, view, anchor])
+  }, [showGcal, gcalConnected, view, anchor, gridDays])
 
   const toggleGcal = () => {
     const next = !showGcal
@@ -220,13 +237,58 @@ export default function Today() {
     updateReminder(reminderId, patch)
   }
 
+  // Time-grid drag: move a reminder to an exact day + time (15-min snap).
+  // Keeps the original duration for multi-slot appointments.
+  const dropReminderAt = (reminderId, when) => {
+    const r = (reminders || []).find(x => x.id === reminderId)
+    if (!r || r.done_at) return
+    const newDue = when.toISOString()
+    const patch = { due_at: newDue }
+    if (r.end_at && r.due_at) {
+      const dur = new Date(r.end_at).getTime() - new Date(r.due_at).getTime()
+      patch.end_at = new Date(when.getTime() + dur).toISOString()
+    }
+    updateReminder(reminderId, patch)
+  }
+  const addAt = (when) => {
+    setAddSeed({ due_at: isoToLocalInput(when.toISOString()), kind: 'call' })
+    setEditing(null)
+    setShowAdd(true)
+  }
+  const stepDays = view === 'day' ? 1 : view === '5day' ? 5 : 7
+  const goPrev = () => setAnchor(view === 'month' ? addDays(startOfMonth(anchor), -1) : addDays(anchor, -stepDays))
+  const goNext = () => setAnchor(view === 'month' ? addDays(endOfMonth(anchor), 1) : addDays(anchor, stepDays))
+
+  // Keyboard shortcuts like Google Calendar: t = today, d/x/w/m = views,
+  // j/k or ←/→ = next/prev. Ignored while typing in a field or modal.
+  useEffect(() => {
+    const onKey = (e) => {
+      const t = document.activeElement
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return
+      if (showAdd || e.metaKey || e.ctrlKey || e.altKey) return
+      const k = e.key.toLowerCase()
+      if (k === 't') setAnchor(new Date())
+      else if (k === 'd') setView('day')
+      else if (k === 'x') setView('5day')
+      else if (k === 'w') setView('week')
+      else if (k === 'm') setView('month')
+      else if (k === 'j' || e.key === 'ArrowRight') goNext()
+      else if (k === 'k' || e.key === 'ArrowLeft') goPrev()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
   const rangeLabel = view === 'month'
     ? format(anchor, 'MMMM yyyy')
-    : (() => {
-        const ws = startOfWeek(anchor, { weekStartsOn: 0 })
-        const we = endOfWeek(anchor, { weekStartsOn: 0 })
-        return `${format(ws, 'MMM d')} – ${format(we, 'MMM d, yyyy')}`
-      })()
+    : view === 'day'
+      ? format(gridDays[0], 'EEEE, MMMM d, yyyy')
+      : (() => {
+          const a = gridDays[0], b = gridDays[gridDays.length - 1]
+          if (a.getMonth() === b.getMonth()) return format(a, 'MMMM yyyy')
+          if (a.getFullYear() === b.getFullYear()) return `${format(a, 'MMM')} – ${format(b, 'MMM yyyy')}`
+          return `${format(a, 'MMM yyyy')} – ${format(b, 'MMM yyyy')}`
+        })()
 
   return (
     <div className="flex flex-col h-full overflow-hidden animate-fade-in">
@@ -242,16 +304,14 @@ export default function Today() {
           </div>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          {/* View switcher */}
-          <div className="flex items-center border border-[#1A2130] rounded-lg overflow-hidden text-xs">
-            <button onClick={() => setView('month')}
-              className={`px-3 py-1 ${view === 'month' ? 'bg-[#1A2130] text-white' : 'text-[#8899AA] hover:text-white'}`}>
-              Month
-            </button>
-            <button onClick={() => setView('week')}
-              className={`px-3 py-1 border-l border-[#1A2130] ${view === 'week' ? 'bg-[#1A2130] text-white' : 'text-[#8899AA] hover:text-white'}`}>
-              Week
-            </button>
+          {/* View switcher — Day / 5 days / Week / Month (keys: d x w m) */}
+          <div className="flex items-center border border-[#1A2130] rounded-full overflow-hidden text-xs">
+            {[['day','Day'],['5day','5 days'],['week','Week'],['month','Month']].map(([v, label], i) => (
+              <button key={v} onClick={() => setView(v)}
+                className={`px-3 py-1.5 ${i ? 'border-l border-[#1A2130]' : ''} ${view === v ? 'bg-[#8AB4F820] text-[#8AB4F8] font-semibold' : 'text-[#8899AA] hover:text-white'}`}>
+                {label}
+              </button>
+            ))}
           </div>
           {/* Google Calendar overlay toggle — only rendered when connected.
               If not connected, the button becomes a link to Settings so the
@@ -279,8 +339,7 @@ export default function Today() {
           )}
           {/* Nav */}
           <div className="flex items-center gap-0.5 border border-[#1A2130] rounded-lg">
-            <button onClick={() => setAnchor(view === 'month' ? addDays(startOfMonth(anchor), -1) : addDays(anchor, -7))}
-              title={view === 'month' ? 'Previous month' : 'Previous week'}
+            <button onClick={goPrev} title="Previous (k)"
               className="p-1.5 text-[#5A6A7A] hover:text-white hover:bg-[#1A2130] rounded-l-lg">
               <ChevronLeft size={14} />
             </button>
@@ -288,8 +347,7 @@ export default function Today() {
               className="px-3 py-1 text-xs text-[#8899AA] hover:text-white border-x border-[#1A2130]">
               Today
             </button>
-            <button onClick={() => setAnchor(view === 'month' ? addDays(endOfMonth(anchor), 1) : addDays(anchor, 7))}
-              title={view === 'month' ? 'Next month' : 'Next week'}
+            <button onClick={goNext} title="Next (j)"
               className="p-1.5 text-[#5A6A7A] hover:text-white hover:bg-[#1A2130] rounded-r-lg">
               <ChevronRight size={14} />
             </button>
@@ -324,16 +382,17 @@ export default function Today() {
             onDeleteReminder={deleteReminder}
           />
         ) : (
-          <WeekCalendar
-            anchor={anchor}
+          <TimeGridCalendar
+            days={gridDays}
             reminders={allReminders}
             gcalEvents={gcalEvents}
             leadById={leadById}
-            onSlotClick={seedFromSlot}
+            onSlotClick={addAt}
             onReminderClick={editReminder}
-            onDropOnDay={dropReminderOnDay}
+            onDropAt={dropReminderAt}
             onCompleteReminder={completeReminder}
             onDeleteReminder={deleteReminder}
+            onDayClick={(d) => { setAnchor(d); setView('day') }}
           />
         )}
 
